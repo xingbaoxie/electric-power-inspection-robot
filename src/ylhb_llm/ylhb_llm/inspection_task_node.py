@@ -23,7 +23,7 @@ def latched_qos() -> QoSProfile:
 
 
 class InspectionTaskNode(Node):
-    """Generic LLM task scaffold for electric power inspection workflows."""
+    """Generic LLM task scaffold for Smart Inspection Platform robot workflows."""
 
     def __init__(self) -> None:
         super().__init__('inspection_task_node')

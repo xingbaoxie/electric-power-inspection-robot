@@ -61,7 +61,7 @@ Rectangle {
                     Layout.fillWidth: true
                     spacing: 3
                     Label {
-                        text: "电力巡检机器人 AI Agent"
+                        text: "智能巡检平台 AI Agent"
                         color: textColor
                         font.pixelSize: 28
                         font.bold: true

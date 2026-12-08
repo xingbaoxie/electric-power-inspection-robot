@@ -10,7 +10,7 @@ REPLIES = {
     'patrol_pause': ('收到，暂停巡逻。', 5, False),
     'patrol_resume': ('收到，继续巡逻。', 5, False),
     'patrol_cancel': ('收到，取消巡逻。', 5, False),
-    'capability_query': ('我是电力巡检机器人，可以执行巡逻控制、短时运动和状态查询。', 5, False),
+    'capability_query': ('我是智能巡检平台的巡检机器人，可以执行巡逻控制、短时运动和状态查询。', 5, False),
     'debug_query': ('我已收到问题。请检查麦克风、网络和日志状态。', 5, False),
     'unknown_local': ('我还不能确定这条指令，请换一种说法，或查看语音和系统状态。', 5, False),
 }

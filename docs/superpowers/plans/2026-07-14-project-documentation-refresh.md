@@ -4,7 +4,7 @@
 
 **Goal:** 将 README 变成展示优先、开发可达的项目入口，并将中文项目手册同步到当前 Robot Bridge、UI 与 Mobile Bridge 事实边界。
 
-**Architecture:** README 仅承担项目封面、能力快照、阅读路径和开发导航；长篇现场步骤仍由 `src/电力巡检机器人使用与调试手册.md` 与 `docs/` 专项文档承载。两份文档复用已有实拍图片与链接，不新增运行代码或图片资产。
+**Architecture:** README 仅承担项目封面、能力快照、阅读路径和开发导航；长篇现场步骤仍由 `src/智能巡检平台车端使用与调试手册.md` 与 `docs/` 专项文档承载。两份文档复用已有实拍图片与链接，不新增运行代码或图片资产。
 
 **Tech Stack:** GitHub Flavored Markdown、HTML 图片表格、Mermaid、仓库现有照片与文档链接。
 
@@ -23,7 +23,7 @@
 
   ```markdown
   [查看实机与能力](#能力快照) · [部署到 Jetson](#快速开始) ·
-  [扩展与调试](#开发者导航) · [完整中文手册](src/电力巡检机器人使用与调试手册.md)
+  [扩展与调试](#开发者导航) · [完整中文手册](src/智能巡检平台车端使用与调试手册.md)
   ```
 
 - [x] **Step 2: 增加能力快照和三条阅读路径**
@@ -55,7 +55,7 @@
 ### Task 2: 同步中文项目手册的当前能力与运维入口
 
 **Files:**
-- Modify: `src/电力巡检机器人使用与调试手册.md:1-90`, `src/电力巡检机器人使用与调试手册.md:1400-1765`
+- Modify: `src/智能巡检平台车端使用与调试手册.md:1-90`, `src/智能巡检平台车端使用与调试手册.md:1400-1765`
 - Verify: 手册中的启动、安全与 bridge 描述与 README、`docs/本体QML操控台.md`、`docs/云平台连接运维.md` 一致
 
 - [x] **Step 1: 在手册开头增加能力快照和按角色阅读**
@@ -92,7 +92,7 @@
 ### Task 3: 文档质量校验
 
 **Files:**
-- Verify: `README.md`, `src/电力巡检机器人使用与调试手册.md`
+- Verify: `README.md`, `src/智能巡检平台车端使用与调试手册.md`
 
 - [x] **Step 1: 验证 README 图片与相对 Markdown 链接**
 
@@ -102,7 +102,7 @@
   python3 - <<'PY'
   import re
   from pathlib import Path
-  for name in ("README.md", "src/电力巡检机器人使用与调试手册.md"):
+  for name in ("README.md", "src/智能巡检平台车端使用与调试手册.md"):
       text = Path(name).read_text(encoding="utf-8")
       for target in re.findall(r'!?(?:\[[^]]*\])\(([^)#]+)', text):
           if target.startswith(("http://", "https://", "mailto:")):
@@ -129,7 +129,7 @@
   运行：
 
   ```bash
-  git diff -- README.md src/电力巡检机器人使用与调试手册.md
+  git diff -- README.md src/智能巡检平台车端使用与调试手册.md
   git status --short
   ```
 

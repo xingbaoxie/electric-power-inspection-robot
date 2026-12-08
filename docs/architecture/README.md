@@ -13,7 +13,7 @@ HEAD 与 origin/main：c16622e5739c08ee7011ea4a6a78ccc9f3373e94（2026-07-19 刷
 
 重点分析范围：
 
-- `README.md`、`src/电力巡检机器人使用与调试手册.md`；
+- `README.md`、`src/智能巡检平台车端使用与调试手册.md`；
 - `src/ylhb_base/launch/*.launch.py`、`src/ylhb_llm/launch/llm.launch.py`、`src/ylhb_mobile_bridge/launch/*.launch.py`、`src/ylhb_perception/launch/perception.launch.py`、`src/ylhb_3d_mapping/launch/*.launch.py`；
 - `src/ylhb_llm/config/llm.yaml`、`src/ylhb_mobile_bridge/config/mobile_bridge.yaml`、底盘、EKF、SLAM、感知与三维配置；
 - `docs/protocol/robot-platform-v1.md`；

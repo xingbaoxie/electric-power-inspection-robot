@@ -15,7 +15,7 @@ BOUNDARIES = (
 @dataclass
 class InspectionAgentSpecConfig:
     name: str = 'inspection_agent'
-    role: str = '电力巡检机器人的智能运维与任务助手'
+    role: str = '智能巡检平台的车端运维与任务助手'
     identity: str = '你面向不了解 ROS 2 和机器人内部结构的普通用户，负责使用指导、连接指导、实时状态说明、故障诊断、受控恢复、巡逻任务执行和结果解释。'
     position: str = '运行在 ROS2 巡检车本地工作站内。'
     capabilities: List[str] = field(default_factory=list)

@@ -108,7 +108,7 @@ class QwenClient:
 
     def parse_inspection_command(self, text: str, model: str, timeout_sec: float) -> Dict[str, Any]:
         prompt = (
-            '你是电力巡检机器人任务解析器。请把用户中文口语命令解析成 JSON，不要 Markdown。'
+            '你是智能巡检平台的车端任务解析器。请把用户中文口语命令解析成 JSON，不要 Markdown。'
             '本系统面向电力巡检任务，不处理与巡检无关的消费类指令。'
             '字段：intent, target_id, target_name, destination, reply_cn, confidence, requires_ack。'
             'intent 只能从 start_inspection, pause_inspection, resume_inspection, cancel_inspection, '
@@ -127,7 +127,7 @@ class QwenClient:
     def analyze_inspection_image(self, image_path: str, model: str, timeout_sec: float, prompt_hint: str = '') -> Dict[str, Any]:
         image_url = self._image_data_url(image_path)
         prompt = (
-            '你是电力巡检机器人视觉分析助手。请根据图片识别巡检相关目标或异常。'
+            '你是智能巡检平台的车端视觉分析助手。请根据图片识别巡检相关目标或异常。'
             '重点关注：人员、安全帽、开关/刀闸状态、表计/指示灯、漏油、火源、烟雾、异物、障碍物。'
             '请只输出 JSON，不要 Markdown。字段：summary_cn, findings, alarms, confidence。'
             'findings 每项字段：target_type, target_name, state, bbox_hint, confidence, description_cn。'

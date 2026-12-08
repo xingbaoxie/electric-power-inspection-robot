@@ -16,7 +16,7 @@ cat >"${DESKTOP_FILE}" <<EOF
 [Desktop Entry]
 Type=Application
 Name=YLHB Inspection Robot UI
-Comment=Start electric power inspection robot console
+Comment=Start the Smart Inspection Platform robot console
 Exec=${WS_DIR}/scripts/start_inspection_ui_autostart.sh
 Terminal=false
 X-GNOME-Autostart-enabled=true

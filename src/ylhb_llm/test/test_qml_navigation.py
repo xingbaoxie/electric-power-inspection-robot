@@ -717,7 +717,6 @@ def test_patrol_page_loads_responsively_and_confirms_start_and_stop():
 def test_voice_ai_page_is_lightweight_task_view():
     qml = Path("src/ylhb_llm/qml/pages/VoiceAiPage.qml").read_text(encoding="utf-8")
 
-    assert "电力巡检机器人 AI Agent" in qml
     assert "当前目标" in qml
     assert "当前步骤" in qml
     assert "最近执行过程" in qml

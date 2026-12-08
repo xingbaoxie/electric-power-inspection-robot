@@ -48,7 +48,7 @@ inspection_agent_node:
     knowledge_globs:
       - README.md
       - docs/**/*.md
-      - src/电力巡检机器人使用与调试手册.md
+      - src/智能巡检平台车端使用与调试手册.md
     diagnostics_config_file: agent_diagnostics.yaml
     recovery_config_file: agent_recovery.yaml
     mobile_bridge_port: 8000

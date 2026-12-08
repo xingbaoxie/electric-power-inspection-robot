@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="记录照片/机器人卡通形象LOGO.png" width="230" alt="电力巡检机器人项目 Logo">
+<img src="记录照片/机器人卡通形象LOGO.png" width="230" alt="智能巡检平台车端 Logo">
 
-<sub><b>ELECTRIC POWER INSPECTION ROBOT</b></sub>
+<sub><b>SMART INSPECTION PLATFORM · ROBOT</b></sub>
 
-# 电力巡检机器人 ROS 2 一体化平台
+# 智能巡检平台 · 车端
 
 ### 自主巡逻 · 视觉感知 · 三维建模 · AI 任务 · 云端协同
 
-面向电力设施巡检的 Jetson 实机工作空间，将硬件驱动、SLAM/Nav2、路线巡逻、ZED 3D、TensorRT、AI Agent、本体 QML 操控台与 Mobile Bridge 连接成一套可部署、可调试、可扩展的机器人系统。
+智能巡检平台的 ROS 2 车端工作空间，将硬件驱动、SLAM/Nav2、路线巡逻、ZED 3D、TensorRT、AI Agent、本体 QML 操控台与 Mobile Bridge 连接成一套可部署、可调试、可扩展的机器人系统。
 
 <p>
   <img alt="ROS 2 Humble" src="https://img.shields.io/badge/ROS%202-Humble-2764A5?logo=ros&logoColor=white">
@@ -21,7 +21,7 @@
   <img alt="CANopen" src="https://img.shields.io/badge/Drive-CANopen-0F766E">
 </p>
 
-[项目亮点](#项目亮点) · [系统架构](#系统架构) · [3D 建模与平台上传](#3d-建模与平台上传) · [快速开始](#快速开始) · [开发者导航](#开发者导航) · [完整中文手册](src/电力巡检机器人使用与调试手册.md)
+[项目亮点](#项目亮点) · [系统架构](#系统架构) · [3D 建模与平台上传](#3d-建模与平台上传) · [快速开始](#快速开始) · [开发者导航](#开发者导航) · [完整中文手册](src/智能巡检平台车端使用与调试手册.md)
 
 </div>
 
@@ -73,7 +73,7 @@ SVO 现场采集 → 离线 PLY 重建 → 本地快照 → HTTPS 上传 → 平
 ## 实机展示
 
 <p align="center">
-  <img src="记录照片/MVIMG_20260708_160027..jpg" width="94%" alt="电力巡检机器人实机整机展示">
+  <img src="记录照片/MVIMG_20260708_160027..jpg" width="94%" alt="巡检机器人实机整机展示">
 </p>
 
 <p align="center">
@@ -83,10 +83,10 @@ SVO 现场采集 → 离线 PLY 重建 → 本地快照 → HTTPS 上传 → 平
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="记录照片/MVIMG_20260708_160033..jpg" width="100%" alt="电力巡检机器人侧视实机">
+      <img src="记录照片/MVIMG_20260708_160033..jpg" width="100%" alt="巡检机器人侧视实机">
     </td>
     <td width="50%" align="center">
-      <img src="记录照片/MVIMG_20260708_160040..jpg" width="100%" alt="电力巡检机器人正视实机">
+      <img src="记录照片/MVIMG_20260708_160040..jpg" width="100%" alt="巡检机器人正视实机">
     </td>
   </tr>
   <tr>
@@ -329,7 +329,7 @@ Agent 不直接开放 `/cmd_vel`、Nav2 goal、删图或任意路线修改。最
 | 路线、移动端、云连接与 3D 上传 | `src/ylhb_mobile_bridge`、`maps/route_patrol_*.json` |
 | Agent、语音、Supervisor 与 QML | `src/ylhb_llm` |
 | ZED、TensorRT 与三维重建 | `src/ylhb_perception`、`src/ylhb_3d_mapping` |
-| 安全、平台协议与现场操作 | [`docs/`](docs/) · [完整中文手册](src/电力巡检机器人使用与调试手册.md) |
+| 安全、平台协议与现场操作 | [`docs/`](docs/) · [完整中文手册](src/智能巡检平台车端使用与调试手册.md) |
 
 ### 构建与验证
 
@@ -363,7 +363,7 @@ colcon test-result --verbose
 
 | 分类 | 文档 |
 |---|---|
-| 现场操作 | [电力巡检机器人使用与调试手册](src/电力巡检机器人使用与调试手册.md) · [本体 QML 操控台](docs/本体QML操控台.md) |
+| 现场操作 | [智能巡检平台车端使用与调试手册](src/智能巡检平台车端使用与调试手册.md) · [本体 QML 操控台](docs/本体QML操控台.md) |
 | 三维与 AI | [三维建图工作流程](docs/三维建图工作流程.md) · [AI Agent 工程日志](docs/AI智能体工程日志.md) |
 | 平台连接 | [Robot Platform Protocol v1](docs/protocol/robot-platform-v1.md) · [云平台连接运维](docs/云平台连接运维.md) · [移动端桥接调试接口](docs/移动端桥接调试接口.md) |
 | 路线与安全 | [路线 JSON 字段参考](docs/路线JSON字段参考.md) · [二值 Keepout 操作](docs/二值禁行区安全地图操作.md) |

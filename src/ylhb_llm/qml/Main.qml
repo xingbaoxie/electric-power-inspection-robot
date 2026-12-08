@@ -12,7 +12,7 @@ ApplicationWindow {
     height: 800
     minimumWidth: 960
     minimumHeight: 640
-    title: "电力巡检机器人"
+    title: "智能巡检平台"
     color: Theme.background
     palette.window: Theme.background
     palette.windowText: Theme.text
@@ -104,7 +104,7 @@ ApplicationWindow {
                             cache: true
                         }
                         Label {
-                            text: "电力巡检机器人"
+                            text: "智能巡检平台"
                             color: Theme.text
                             font.pixelSize: 18
                             font.bold: true
