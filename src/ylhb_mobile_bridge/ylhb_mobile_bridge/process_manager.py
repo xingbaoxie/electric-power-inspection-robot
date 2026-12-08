@@ -168,6 +168,8 @@ class ProcessManager:
             'map_saver_cli',
             '-f',
             str(target),
+            # Preserve PGM gray 205 as unknown when Nav2 reloads a trinary map.
+            '--mode', 'trinary', '--fmt', 'pgm', '--free', '0.196', '--occ', '0.65',
             '--ros-args',
             '-p',
             'save_map_timeout:=10.0',

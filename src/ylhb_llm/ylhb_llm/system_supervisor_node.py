@@ -3333,6 +3333,7 @@ class SystemSupervisorNode(Node):
         map_prefix = os.path.join(self.map_output_dir, safe_name)
         cmd = self.wrap_command(
             f'ros2 run nav2_map_server map_saver_cli -f {map_prefix} '
+            '--mode trinary --fmt pgm --free 0.196 --occ 0.65 '
             '--ros-args -p save_map_timeout:=10.0'
         )
         try:
