@@ -272,6 +272,8 @@ class PlatformCloudClient:
             else:
                 LOG.warning("cloud event upload failed: %s", exc)
             return
+        if callable(getattr(self.bridge, "heartbeat_received", None)):
+            self.bridge.heartbeat_received()
         accepted = int(reply.get("acceptedThroughSequence", cursor))
         self.store.set_cloud_state("last_uploaded_sequence", str(max(0, accepted)))
 
@@ -294,7 +296,7 @@ class PlatformCloudClient:
             "gnssFix": snapshot.get("gnssFix"),
             "capabilities": {
                 "remoteImmediateStart": not self.read_only,
-                "localConfirmStart": not self.read_only,
+                "localConfirmStart": not self.read_only and getattr(self.bridge, "supports_local_confirm", True),
                 "localConfirmProtocolVersion": LOCAL_CONFIRM_PROTOCOL_VERSION,
             },
             "health": {
@@ -418,6 +420,8 @@ class PlatformCloudClient:
 
     def run_once(self) -> float:
         reply = self._request("POST", "/robot-api/v1/heartbeat", self._heartbeat_payload())
+        if callable(getattr(self.bridge, "heartbeat_received", None)):
+            self.bridge.heartbeat_received()
         accepted = int(reply.get("acceptedEventSequence", self.store.cloud_state("last_uploaded_sequence", "0") or 0))
         self.store.set_cloud_state("last_uploaded_sequence", str(max(0, accepted)))
         self._upload_events()
@@ -437,6 +441,12 @@ class PlatformCloudClient:
         patrol_state = str(snapshot.get("state") or "unknown")
         active_execution = str((snapshot.get("platformContext") or {}).get("active_execution_id") or "")
         for record in self.store.pending_cloud_commands():
+            if (getattr(self.bridge, "reject_recovered_motion", False)
+                    and record["state"] in {"ACKED", COMMAND_STATE_CONFIRMED}
+                    and record["command_type"] in {"START", "RESUME"}):
+                self._record_failure(record, "REJECTED", "command_rejected", PlatformStoreError(
+                    "RESTART_REQUIRES_OPERATOR", "restart interrupted an unconfirmed motion command"))
+                continue
             if record["state"] == "ACKED":
                 try:
                     if (
@@ -471,6 +481,9 @@ class PlatformCloudClient:
                     self._record_failure(record, "FAILED", "command_failed", exc)
                 continue
             if record["state"] != "DISPATCHED":
+                continue
+            pending = getattr(self.bridge, "owns_pending_command", None)
+            if callable(pending) and pending(record["command_id"]):
                 continue
             if record["command_type"] == "START":
                 if active_execution == record["execution_id"] and patrol_state not in {"idle", "unknown", "unavailable"}:

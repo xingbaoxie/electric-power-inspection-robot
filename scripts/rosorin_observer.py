@@ -41,6 +41,7 @@ class Observer(Node):
         self.map_revision = ""
         self.map_stamp = None
         self.launches = []
+        self.drivers = []
         self.grid_hash = ""
         self.amcl = None
         self.free_cells = None
@@ -70,6 +71,32 @@ class Observer(Node):
                             ("/ascamera/camera_publisher/rgb0/image", Image)]:
             self.create_subscription(kind, topic, lambda msg, t=topic: self.receive(t, msg),
                                      qos_profile_sensor_data)
+
+    def capture_checkpoint(self, state, point, worker):
+        from datetime import datetime, timezone
+        identity = f'{state["start"]["executionId"]}:{state["cycle"]}:{state["index"]}:ARRIVAL'
+        existing = worker.store.inspection_image_upload_by_identity(identity)
+        if existing:
+            return {"capture_task_id": existing["capture_task_id"]}
+        with self.lock:
+            frame, motion, since = self.rgb, self.odom_motion, self.odom_stationary_since
+            now = time.monotonic()
+            if (not frame or now - frame[0] > 1 or not motion or not motion[1] or now - motion[0] > 0.35
+                    or since is None or motion[0] - since < 0.5 or frame[0] < since + 0.5):
+                return None
+            msg = frame[1]
+            stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+            if stamp <= state["stoppedStamp"] or not 0 <= self.get_clock().now().nanoseconds - stamp <= 10**9:
+                return None
+        image = CvBridge().imgmsg_to_cv2(msg, "bgr8")
+        ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        if not ok:
+            raise ValueError("JPEG_ENCODING_FAILED")
+        captured = datetime.fromtimestamp(stamp / 1e9, timezone.utc).isoformat()
+        result = worker.enqueue(dict(capture_identity=identity, task_id=state["start"]["taskId"],
+                                     execution_id=state["start"]["executionId"], checkpoint_id=point["id"],
+                                     kind="ARRIVAL", captured_at=captured), data.tobytes())
+        return {"capture_task_id": result["capture_task_id"]}
 
     def receive_amcl(self, msg):
         if msg.header.frame_id == "map":
@@ -175,23 +202,45 @@ class Observer(Node):
                 self.scans.append((time.monotonic(), msg))
 
     def update_launches(self):
-        launches = []
+        launches, drivers = [], []
+        parents, launch_names = {}, {}
+        driver_names = {"aurora930_node": "RGB-D", "ldlidar_stl_ros2_node": "雷达",
+                        "ldlidar_stl_ros2": "雷达", "ros_robot_controller_node": "控制板",
+                        "odom_publisher": "底盘里程", "odom_publisher_node": "底盘里程"}
         expected = {("navigation", "navigation.launch.py"): "厂商导航",
                     ("slam", "slam.launch.py"): "厂商建图"}
         for proc in Path("/proc").glob("[0-9]*"):
             try:
                 args = (proc / "cmdline").read_bytes().decode(errors="replace").split("\0")
+                if not args[0]:
+                    continue
+                stat = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+                pid = int(proc.name)
+                parents[pid] = int(stat[1])
+                for arg in args[:2]:
+                    name = Path(arg).stem
+                    if name in driver_names:
+                        drivers.append(dict(role=driver_names[name], name=name, pid=pid, parentPid=parents[pid]))
+                        break
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
             for index in range(min(2, len(args))):
                 if Path(args[index]).name == "ros2" and args[index+1:index+2] == ["launch"]:
+                    launch_names[pid] = " ".join(args[index+2:index+4])
                     mode = expected.get(tuple(args[index+2:index+4]))
                     if args[index+2:index+3] == ["/home/ubuntu/ros2_ws/src/navigation/launch/include/bringup.launch.py"]:
                         mode = "厂商导航"
                     if mode:
                         launches.append(dict(mode=mode, pid=int(proc.name)))
+        for driver in drivers:
+            owner = driver["parentPid"]
+            while owner > 1 and owner in parents and owner not in launch_names:
+                owner = parents[owner]
+            if owner in launch_names:
+                driver.update(launchPid=owner, launch=launch_names[owner])
         publishers = self.publisher_ids()
         with self.lock:
+            self.drivers = drivers
             self.launches = launches
             if self.map_publishers and self.map_publishers.isdisjoint(publishers):
                 self.map_revision = ""
@@ -287,7 +336,7 @@ class Observer(Node):
             topics = {topic: {"ageMs": int((time.monotonic() - seen) * 1000),
                             "sourceStampNs": stamp.sec * 10**9 + stamp.nanosec}
                     for topic, (seen, stamp) in self.seen.items()}
-            health = {"topics": topics, "launches": self.launches}
+            health = {"topics": topics, "launches": self.launches, "drivers": self.drivers}
             if self.battery:
                 seen, millivolts = self.battery
                 health["battery"] = {"millivolts": millivolts, "ageMs": int((time.monotonic() - seen) * 1000)}
@@ -429,11 +478,34 @@ def main():
             stopped.wait(3)
 
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    threading.Thread(target=heartbeat, daemon=True).start()
+    patrol = client = images = None
+    if os.getenv("ROSORIN_PATROL_ENABLED", "false").lower() == "true":
+        from rosorin_patrol import RosorinPatrol
+        from ylhb_mobile_bridge.inspection_image_upload import InspectionImageUploadWorker
+        from ylhb_mobile_bridge.platform_cloud_client import PlatformCloudClient
+        if operations is None or operations.single_goal is None:
+            raise ValueError("patrol requires managed navigation operations and the goal watchdog")
+        os.environ["YLHB_CLOUD_ROBOT_TOKEN"] = token
+        store = DeploymentStore(Path(os.environ["ROSORIN_PATROL_STORE"]))
+        os.environ.setdefault("YLHB_INSPECTION_IMAGE_MIN_FREE_BYTES", str(128 * 1024 * 1024))
+        images = InspectionImageUploadWorker(store, robot)
+        patrol = RosorinPatrol(operations, store, images, robot, boot, node.capture_checkpoint)
+        client = PlatformCloudClient(store, patrol, robot, boot)
+        if not client.desired_enabled or client.read_only:
+            raise ValueError("patrol requires an enabled HTTPS device client")
+        images.start()
+        threading.Thread(target=patrol.run, daemon=True).start()
+        client.start()
+    else:
+        threading.Thread(target=heartbeat, daemon=True).start()
     try:
         rclpy.spin(node)
     finally:
         stopped.set()
+        if patrol:
+            patrol.stop.set()
+            client.stop()
+            images.stop()
         server.shutdown()
         server.server_close()
         node.destroy_node()

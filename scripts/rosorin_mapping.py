@@ -33,6 +33,7 @@ class MappingOperations:
         self.node = node
         self.single_goal = single_goal
         self.goal_cancellations = {}
+        self.patrol_active = False
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.token = token
@@ -69,7 +70,10 @@ class MappingOperations:
             raise OperationError(409, "INVALID_MAP_MANIFEST")
         if verify:
             for ext in ("yaml", "pgm"):
-                path = config.parent / asset["assetId"] / (asset["name"] + "." + ext)
+                filename = asset.get("image", asset["name"] + ".pgm") if ext == "pgm" else asset["name"] + ".yaml"
+                if Path(filename).name != filename:
+                    raise OperationError(409, "INVALID_MAP_MANIFEST")
+                path = config.parent / asset["assetId"] / filename
                 if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != asset[ext+"Sha256"]:
                     raise OperationError(409, "MAP_FILE_MISMATCH")
         return asset
@@ -157,7 +161,8 @@ class MappingOperations:
             state = self.status()
             row = self.db.execute("SELECT id FROM operations WHERE operator=? ORDER BY updated DESC LIMIT 1",
                                   (operator,)).fetchone()
-            state["singleGoalEnabled"] = self.single_goal is not None
+            state["patrolActive"] = self.patrol_active
+            state["singleGoalEnabled"] = self.single_goal is not None and not self.patrol_active
             if self.single_goal:
                 state["goalWindow"] = str(time.monotonic_ns())
             state["navigationMap"] = self.navigation_asset()
@@ -184,7 +189,7 @@ class MappingOperations:
             return dict(opId=op_id, goalId=goal_id, kind=request["kind"], state=state, reason=reason, mapAssetId=asset,
                         savedLocally=bool(row["task"] or (self.root / op_id / "saved").exists()))
 
-    def submit(self, op_id, operator, body):
+    def submit(self, op_id, operator, body, *, patrol=False):
         try:
             if str(UUID(op_id)) != op_id or UUID(op_id).int == 0:
                 raise ValueError()
@@ -193,9 +198,9 @@ class MappingOperations:
         if not operator or not isinstance(body, dict):
             raise OperationError(422, "INVALID_REQUEST")
         kind, params = body.get("kind"), body.get("params")
-        if kind not in ("MAP_START", "MAP_STOP", "MAP_SAVE", "MAP_LOAD", "NAV_STOP", "SET_INITIAL_POSE", "NAV_GOAL", "NAV_CANCEL") or not isinstance(params, dict):
+        if kind not in ("MAP_STAGE", "MAP_START", "MAP_STOP", "MAP_SAVE", "MAP_LOAD", "NAV_STOP", "SET_INITIAL_POSE", "NAV_GOAL", "NAV_CANCEL") or not isinstance(params, dict):
             raise OperationError(422, "INVALID_OPERATION")
-        fields = {"MAP_LOAD": {"mapAssetId"}, "NAV_STOP": {"sessionId"}, "MAP_START": set(), "MAP_STOP": {"sessionId"}, "MAP_SAVE": {"sessionId", "name"}}
+        fields = {"MAP_STAGE": {"mapAssetId"}, "MAP_LOAD": {"mapAssetId"}, "NAV_STOP": {"sessionId"}, "MAP_START": set(), "MAP_STOP": {"sessionId"}, "MAP_SAVE": {"sessionId", "name"}}
         pose_fields = {"x", "y", "yaw"} if kind in ("SET_INITIAL_POSE", "NAV_GOAL") else set()
         fields["SET_INITIAL_POSE"] = pose_fields | {"sessionId", "revision"}
         fields["NAV_GOAL"] = fields["SET_INITIAL_POSE"] | {"goalWindow"}
@@ -220,6 +225,8 @@ class MappingOperations:
                     self.db.execute("UPDATE operations SET state='UPLOADING',task=?,reason='' WHERE id=?", (task, op_id))
                     self.db.commit()
                 return self.result(op_id, operator)
+            if self.patrol_active and not patrol:
+                raise OperationError(409, "PATROL_IN_PROGRESS")
             if kind == "NAV_CANCEL":
                 target = self.db.execute("SELECT * FROM operations WHERE id=? AND operator=?",
                                          (params["goalId"], operator)).fetchone()
@@ -237,10 +244,13 @@ class MappingOperations:
             if self.db.execute("SELECT 1 FROM operations WHERE state='RUNNING'").fetchone():
                 raise OperationError(409, "OPERATION_BUSY")
             state = self.status()
-            if kind in ("MAP_START", "MAP_LOAD"):
+            if kind in ("MAP_STAGE", "MAP_START", "MAP_LOAD"):
                 if state["mode"] != "IDLE":
                     raise OperationError(409, "MODE_IN_USE")
-                if kind == "MAP_LOAD":
+                if kind == "MAP_STAGE":
+                    if not re.fullmatch(r"map_[A-Za-z0-9_]+", params["mapAssetId"]):
+                        raise OperationError(422, "INVALID_MAP_ID")
+                elif kind == "MAP_LOAD":
                     self.navigation_command(params["mapAssetId"])
                 else:
                     self.launch_command()
@@ -341,7 +351,10 @@ class MappingOperations:
         try:
             folder = self.root / op_id
             folder.mkdir()
-            if kind == "SET_INITIAL_POSE":
+            if kind == "MAP_STAGE":
+                from rosorin_stage_map import stage_map
+                stage_map(self.root.parent / "navigation", params["mapAssetId"])
+            elif kind == "SET_INITIAL_POSE":
                 with self.lock:
                     self.validate_pose(self.status(), params)
                 self.node.set_initial_pose(params)

@@ -54,3 +54,12 @@ python3 scripts/rosorin_stage_deployment.py "$deployment_id" --store "$deploymen
 ```
 
 命令复用设备下载与安装逻辑，将冻结的路线、地图 YAML、PGM 和清单写入指定目录。重复接收相同部署会返回 idempotent=true。该入口只接收文件，导航执行需另行发起。
+
+### 正式任务适配器与地图准备
+
+将 rosorin_patrol.py、rosorin_stage_map.py、rosorin_single_goal.py 和 rosorin_mapping.py 与容器内的 observer.py 放在同一目录，同时更新本仓库的 ylhb_mobile_bridge Python 包。地图转换使用 Pillow 和 PyYAML。先用只读配置检查依赖、证书、持久目录和单点导航，再单独启用正式任务。本文配置路径均为容器内可见路径。
+
+- 建图管理的「暂存所选版本」操作按地图资产 ID 从设备 HTTPS 接口下载 YAML、PGM，核对两个文件摘要后更新 selected.json；加载导航由单独按钮触发。当前支持 8 位灰度 trinary PGM。
+- systemd 用户单元读取 ~/.config/rosorin/observer.env 和临时运行目录中的同名配置，后者覆盖同名参数。部署时保留已验证的设备令牌、作业令牌、心跳地址、容器共享目录、TLS CA、bringup 配置与单点失联超时；用 systemctl --user daemon-reload 重读已安装的单元。
+- 正式任务需要 ROSORIN_PATROL_ENABLED=true、YLHB_CLOUD_ENABLED=true、ROSORIN_PATROL_STORE 指向持久共享目录，以及平台允许该设备接收命令。启用后，正式客户端接替只读心跳。部署索引、命令、事件、进度与照片补传都使用该目录；单独预下载时也指定相同目录。配置 YLHB_INSPECTION_IMAGE_UPLOAD_ENABLED=true 后才接收带拍照点的路线。未设置照片磁盘余量时保留 128 MiB。
+- 当前支持平台远程启动。启用禁行区或自带日程的路线在 ROSOrin 上会被拒绝。执行前验证导航会话、已加载栅格和冻结路线摘要；同时只能有一个活动导航任务。收到控制或失联时等待当前目标终态和停稳证据。进程重启对账原目标；停车状态未知时保留该作业供处理。

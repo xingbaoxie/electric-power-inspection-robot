@@ -426,6 +426,8 @@ def validate_route_file(data: Any) -> Dict[str, Any]:
             target.get("location"),
             field,
         ) if version == 3 else _validate_pose(target.get("pose"), f"{field}.pose")
+        if "capture_photo" in target and not isinstance(target["capture_photo"], bool):
+            raise ValueError(f"{field}.capture_photo must be boolean")
         normalized_targets.append(
             {
                 **target,

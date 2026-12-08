@@ -644,6 +644,25 @@ class DeploymentStore:
         with self._connection() as db:
             db.execute("INSERT INTO cloud_state(state_key,state_value,updated_at) VALUES (?,?,?) ON CONFLICT(state_key) DO UPDATE SET state_value=excluded.state_value,updated_at=excluded.updated_at", (key, str(value), _now()))
 
+    def save_patrol_step(self, state, event=None, command_state=None):
+        """Persist progress, the outgoing event and the command receipt together."""
+        stamp = _now()
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if command_state:
+                command_id, target = command_state
+                row = db.execute("SELECT state FROM processed_commands WHERE command_id=?", (command_id,)).fetchone()
+                start_applied = (row and row["state"] in {"ACKED", "CONFIRMED"} and target == "APPLIED"
+                                 and event and event["event"] == "route_started")
+                if not start_applied and (not row or target not in COMMAND_TRANSITIONS[row["state"]]):
+                    raise PlatformStoreError("INVALID_COMMAND_TRANSITION", f"cannot apply {target}", 409)
+                db.execute("UPDATE processed_commands SET state=?,result_json=?,updated_at=? WHERE command_id=?",
+                           (target, json.dumps(event or {}), stamp, command_id))
+            if event:
+                event = {**event, "occurred_at": stamp}
+                db.execute("INSERT INTO events(event_json,occurred_at) VALUES(?,?)", (json.dumps(event), stamp))
+            db.execute("INSERT OR REPLACE INTO cloud_state VALUES (?,?,?)", ("rosorin_patrol", json.dumps(state), stamp))
+
     def cloud_state(self, key: str, default: str = "") -> str:
         with self._connection() as db:
             row = db.execute("SELECT state_value FROM cloud_state WHERE state_key=?", (key,)).fetchone()

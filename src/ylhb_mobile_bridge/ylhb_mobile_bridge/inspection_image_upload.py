@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import ssl
+import shutil
 import tempfile
 import threading
 import time
@@ -96,6 +97,7 @@ class InspectionImageUploadWorker:
             "YLHB_INSPECTION_IMAGE_UPLOAD_SNAPSHOT_MAX_BYTES",
             2 * 1024 * 1024 * 1024,
         )
+        self.min_free = _env_int("YLHB_INSPECTION_IMAGE_MIN_FREE_BYTES", 0)
         self.timeout = _env_float("YLHB_CLOUD_REQUEST_TIMEOUT_SEC", 10.0)
         self.retry_max = _env_float("YLHB_CLOUD_MAX_BACKOFF_SEC", 30.0)
         self.snapshot_root = self.store.root / "inspection_image_upload_snapshots"
@@ -200,6 +202,9 @@ class InspectionImageUploadWorker:
         self.cleanup_snapshots(len(image_bytes))
         if self._snapshot_bytes() + len(image_bytes) > self.disk_max:
             raise ValueError("inspection image snapshot disk limit exceeded")
+
+        if shutil.disk_usage(self.snapshot_root).free - len(image_bytes) < self.min_free:
+            raise ValueError("inspection image storage reserve reached")
 
         capture_task_id = str(uuid.uuid4())
         target = self.snapshot_root / f"{capture_task_id}.jpg"

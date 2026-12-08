@@ -1,5 +1,7 @@
 import copy
 import hashlib
+import json
+import sys
 import os
 import subprocess
 from pathlib import Path
@@ -191,13 +193,22 @@ def test_v3_map_binding_rejects_changed_pgm(tmp_path):
         patrol_route_store.validate_route_map_binding(data, map_yaml)
 
 
-def test_checked_in_v3_route_safety_keeps_start_safe_and_marks_target_001_warning():
+def test_v3_route_safety_keeps_start_safe_and_marks_nearby_target(tmp_path):
     root = Path(__file__).resolve().parents[3]
+    route = json.loads((root / "maps/route_patrol_001.json").read_text())
+    point = route["targets"][0]["pose"]
+    # Put a small zone just outside the padded forward edge of this test vehicle.
+    x, y = point["x"] + 0.37, point["y"]
+    route["keepout_zones"] = [{"id": "keepout_001", "type": "hard_keepout", "enabled": True,
+                              "polygon": [{"x": x+dx, "y": y+dy} for dx, dy in
+                                          [(0, -0.03), (0.04, -0.03), (0.04, 0.03), (0, 0.03)]]}]
+    path = tmp_path / "near-zone.json"
+    path.write_text(json.dumps(route))
     result = subprocess.run(
         [
-            "python3", "scripts/validate_route_safety.py",
+            sys.executable, "scripts/validate_route_safety.py",
             "--map", "maps/my_map.yaml",
-            "--route", "maps/route_patrol_001.json",
+            "--route", str(path), "--report",
             "--nav2-params", "src/ylhb_base/config/nav2_params.yaml",
             "--warn-distance", "0.20",
         ],
@@ -208,8 +219,9 @@ def test_checked_in_v3_route_safety_keeps_start_safe_and_marks_target_001_warnin
     )
 
     assert result.returncode == 0, result.stderr
-    assert "target_001 footprint is closer than 0.20m to keepout_001" in result.stdout
-    assert "start_pose" not in result.stderr
+    report = json.loads(result.stdout)
+    assert report["targets"]["target_001"]["validation_status"] == "warning"
+    assert not report["failures"]
 
 
 def test_load_route_file_reads_and_validates_json():
