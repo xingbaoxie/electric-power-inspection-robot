@@ -1,0 +1,14 @@
+# ROSOrin 只读观察节点
+
+在 MentorPi 容器内以厂商驱动所用的 ubuntu 用户运行 scripts/rosorin_observer.py。先加载 /home/ubuntu/ros2_ws/install/setup.bash。容器需能导入 rclpy、cv_bridge 和 cv2。节点订阅里程计、雷达、IMU、Aurora RGB 和电池毫伏，不启动驱动，也不发布控制指令。
+
+| 环境变量 | 配置 |
+| --- | --- |
+| ROSORIN_DEVICE_ID | 在平台 Robot Bridge 注册的专用设备 ID |
+| ROSORIN_DEVICE_TOKEN_FILE | 只允许运行用户读取的设备令牌文件路径 |
+| ROSORIN_HEARTBEAT_URL | 平台设备心跳完整地址。现场可通过 SSH 反向转发访问 PC 回环地址。 |
+| ROSORIN_PREVIEW_PORT | 车端回环 JPEG 接口端口，默认 18086 |
+
+节点每 3 秒上报心跳。state=idle 表示观察节点没有平台作业；厂商导航可独立运行。health.topics 的 ageMs 是距离本地接收的时长，sourceStampNs 来自 ROS 消息头。电池消息无消息头，因此只上报毫伏和接收时长。启动后尚未接收到的传感器没有对应字段。
+
+GET /preview.jpg 按请求编码最近收到的 RGB 帧，返回 X-Source-Stamp-Ns。启动后尚无画面，或最近 2 秒未收到画面，返回 503。服务只监听回环地址。现场用 SSH 本地转发供 PC Spring 访问。停止观察节点即可撤销接入，不需要停止厂商导航。
