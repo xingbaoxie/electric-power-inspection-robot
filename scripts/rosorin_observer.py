@@ -165,13 +165,57 @@ class Observer(Node):
             return health
 
 
-def snapshot_handler(node):
+def snapshot_handler(node, operations=None):
     bridge = CvBridge()
 
     class Snapshot(BaseHTTPRequestHandler):
         timeout = 4
 
+        def operation_request(self, write=False):
+            from rosorin_mapping import OperationError
+            try:
+                if not operations:
+                    raise OperationError(503, "OPERATIONS_DISABLED")
+                operations.auth(self.headers.get("Authorization", ""))
+                operator = self.headers.get("X-Operator", "")
+                if not operator:
+                    raise OperationError(422, "OPERATOR_REQUIRED")
+                prefix = "/adapter/v1/operations"
+                suffix = self.path[len(prefix):]
+                if write and suffix.startswith("/"):
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 4096:
+                        raise OperationError(422, "INVALID_REQUEST_SIZE")
+                    result = operations.submit(suffix[1:], operator, json.loads(self.rfile.read(size)))
+                elif not write and suffix == "?active=true":
+                    result = operations.summary(operator)
+                elif not write and suffix.startswith("/"):
+                    result = operations.result(suffix[1:], operator)
+                else:
+                    raise OperationError(404, "NOT_FOUND")
+                code = 202 if write else 200
+            except OperationError as exc:
+                code, result = exc.status, {"reason": str(exc)}
+            except (ValueError, TypeError):
+                code, result = 422, {"reason": "INVALID_REQUEST"}
+            data = json.dumps(result).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_PUT(self):
+            if self.path.startswith("/adapter/v1/operations/"):
+                self.operation_request(True)
+            else:
+                self.send_error(404)
+
         def do_GET(self):
+            if self.path.startswith("/adapter/v1/operations"):
+                self.operation_request()
+                return
             path, _, revision = self.path.partition("?known=")
             if path == "/live":
                 data = json.dumps(node.live(revision)).encode()
@@ -214,7 +258,17 @@ def main():
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     rclpy.init()
     node = Observer()
-    server = ThreadingHTTPServer(("127.0.0.1", int(os.getenv("ROSORIN_PREVIEW_PORT", "18086"))), snapshot_handler(node))
+    operations = None
+    if os.getenv("ROSORIN_OPERATIONS_TOKEN_FILE"):
+        from rosorin_mapping import MappingOperations
+        from ylhb_mobile_bridge.platform_store import DeploymentStore
+        from ylhb_mobile_bridge.map_upload import MapUploadWorker
+        root = Path(os.environ["ROSORIN_MAPPING_DIR"])
+        uploader = MapUploadWorker(DeploymentStore(root / "upload"), robot)
+        uploader.token = token
+        uploader.start()
+        operations = MappingOperations(node, root, Path(os.environ["ROSORIN_OPERATIONS_TOKEN_FILE"]).read_text().strip(), uploader)
+    server = ThreadingHTTPServer(("127.0.0.1", int(os.getenv("ROSORIN_PREVIEW_PORT", "18086"))), snapshot_handler(node, operations))
     stopped = threading.Event()
 
     def heartbeat():

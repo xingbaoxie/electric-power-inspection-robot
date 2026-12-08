@@ -16,3 +16,11 @@ GET /preview.jpg 按请求编码最近收到的 RGB 帧，返回 X-Source-Stamp-
 GET /live 返回 map 坐标系的栅格、TF 位姿、激光点与单路健康。首读返回全图及内容摘要；下次请求带 ?known=<摘要> 时，相同地图只回元数据。栅格采用自上向下的灰度像素，分辨率单位是米/格。静态地图可能仅发布一次。定位超过两秒没有有效 TF 即隐藏车标，激光仅显示能在采集时刻变换到 map 的近期回波。运行入口来自容器 /proc 中识别到的厂商 ros2 launch 命令。运行入口 PID 和设备执行状态分别上报。
 
 厂商桌面的模式切换脚本会终止容器内命令行含 ros 的进程。联调时可在树莓派宿主机的 pi 用户下使用 deploy/rosorin-observer.service 托管观察节点。将单元放入 $XDG_RUNTIME_DIR/systemd/user，在 $XDG_RUNTIME_DIR/rosorin-observer.env 设置 ROSORIN_DEVICE_ID、ROSORIN_DEVICE_TOKEN_FILE、ROSORIN_HEARTBEAT_URL，令牌文件路径相对于容器。先停止已有手工观察实例，再执行 systemctl --user daemon-reload 和 systemctl --user start rosorin-observer。宿主监督仅重启观察节点；停止联调用 systemctl --user stop rosorin-observer。该运行期配置随用户运行目录清理，不负责重建 SSH 隧道。
+
+## 可选建图作业
+
+通过 ROSORIN_OPERATIONS_TOKEN_FILE 显式启用操作接口。缺省继续提供只读遥测。令牌为独立随机值，只在管理端 Spring 和车端适配器配置。业务心跳仍保持 acceptCommands=false。
+
+在 observer.py 同目录安装 scripts/rosorin_mapping.py，并让 Python 可导入 ylhb_mobile_bridge.platform_store、patrol_route_store 和 map_upload。ROSORIN_MAPPING_DIR 指向共享卷中的独立持久目录。每次保存按请求 UUID 建目录，SQLite 保存请求内容、操作员、执行状态及上传任务。YLHB_CLOUD_BASE_URL 与 YLHB_CLOUD_CA_FILE 指向支持设备上传的 HTTPS Robot Bridge。车端重用原设备身份；平台证书必须覆盖请求地址。
+
+在只有一组现成驱动且里程和扫描新鲜时，平台启动的建图仅拉起 SLAM。缺少全部驱动时，只有当 ROSORIN_BRINGUP_PROFILE 指向已核对的本机配置 JSON 才允许从干净状态启动厂商整套建图。文件包含 MACHINE_TYPE、LIDAR_TYPE、DEPTH_CAMERA_TYPE、HOST 和 MASTER。部分驱动存活时先核实归属。厂商已开建图可从网页保存并送审，结束权留给原入口；网页受管会话以启动进程、系统启动 ID、进程启动时刻和操作员校验归属。MAP_STOP 只向已核对的受管进程组发 SIGINT。
