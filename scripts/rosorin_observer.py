@@ -23,7 +23,7 @@ from nav2_msgs.srv import GetCostmap, SetInitialPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from tf2_ros import Buffer, TransformException, TransformListener
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import ReliabilityPolicy, DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import UInt16
 
@@ -73,7 +73,14 @@ class Observer(Node):
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(UInt16, "/ros_robot_controller/battery", self.receive_battery,
                                  qos_profile_sensor_data)
-        self.create_subscription(Imu, "/imu", self.receive_imu, qos_profile_sensor_data)
+        # Health needs the newest IMU timestamp. Keep one DDS sample and take it
+        # on a timer so the main executor need not wake for every IMU frame.
+        self.imu_reader = Node("rosorin_imu_health_reader", context=self.context,
+                               enable_rosout=False, start_parameter_services=False)
+        self.imu_subscription = self.imu_reader.create_subscription(
+            Imu, "/imu", lambda msg: None,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.create_timer(0.1, self.sample_imu)
         for topic, kind in [("/odom", Odometry), ("/scan_raw", LaserScan),
                             ("/ascamera/camera_publisher/rgb0/image", Image)]:
             self.create_subscription(kind, topic, lambda msg, t=topic: self.receive(t, msg),
@@ -187,9 +194,16 @@ class Observer(Node):
                 if name == "amcl" and label == "unavailable":
                     self.amcl = None
 
-    def receive_imu(self, msg):
-        with self.lock:
-            self.seen["/imu"] = (time.monotonic(), msg.header.stamp)
+    def sample_imu(self):
+        with self.imu_subscription.handle:
+            sample = self.imu_subscription.handle.take_message(Imu, False)
+        if sample is not None:
+            msg, info = sample
+            now = time.monotonic()
+            received = info["received_timestamp"]
+            age = max(0, time.time_ns() - received) / 1e9 if received > 0 else 0
+            with self.lock:
+                self.seen["/imu"] = (now - age, msg.header.stamp)
 
     def receive(self, topic, msg):
         with self.lock:
@@ -605,6 +619,7 @@ def main():
             images.stop()
         server.shutdown()
         server.server_close()
+        node.imu_reader.destroy_node()
         node.destroy_node()
 
 
