@@ -266,7 +266,9 @@ class MappingOperations:
                     if not row or process_key(row["pid"]) != row["id"] or os.getpgid(row["pid"]) != row["pid"]:
                         raise RuntimeError("OWNER_CHANGED")
                     os.killpg(row["pid"], signal.SIGINT)
-                for _ in range(40):
+                # Vendor Nav2 launch can spend ten seconds in each shutdown stage.
+                stop_deadline = time.monotonic() + (40 if kind == "NAV_STOP" else 10)
+                while time.monotonic() < stop_deadline:
                     try:
                         os.killpg(row["pid"], 0)
                     except ProcessLookupError:
