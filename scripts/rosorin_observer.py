@@ -1,5 +1,9 @@
 """Read-only ROSOrin telemetry for the platform bridge, with loopback RGB snapshots."""
+from collections import deque
+import base64
+import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -10,9 +14,11 @@ from pathlib import Path
 import cv2
 import rclpy
 from cv_bridge import CvBridge
-from nav_msgs.msg import Odometry
+import numpy as np
+from nav_msgs.msg import OccupancyGrid, Odometry
+from tf2_ros import Buffer, TransformException, TransformListener
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image, Imu, LaserScan
 from std_msgs.msg import UInt16
 
@@ -24,6 +30,16 @@ class Observer(Node):
         self.seen = {}
         self.rgb = None
         self.battery = None
+        self.scans = deque(maxlen=12)
+        self.map_publishers = set()
+        self.map_snapshot = None
+        self.map_revision = ""
+        self.map_stamp = None
+        self.launches = []
+        self.transforms = Buffer()
+        self.listener = TransformListener(self.transforms, self)
+        self.create_subscription(OccupancyGrid, "/map", self.receive_map,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(UInt16, "/ros_robot_controller/battery", self.receive_battery,
                                  qos_profile_sensor_data)
         for topic, kind in [("/odom", Odometry), ("/imu", Imu), ("/scan_raw", LaserScan),
@@ -36,6 +52,102 @@ class Observer(Node):
             self.seen[topic] = (time.monotonic(), msg.header.stamp)
             if isinstance(msg, Image):
                 self.rgb = (time.monotonic(), msg)
+            elif isinstance(msg, LaserScan):
+                self.scans.append((time.monotonic(), msg))
+
+    def update_launches(self):
+        launches = []
+        expected = {("navigation", "navigation.launch.py"): "厂商导航",
+                    ("slam", "slam.launch.py"): "厂商建图"}
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                args = (proc / "cmdline").read_bytes().decode(errors="replace").split("\0")
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+            for index in range(min(2, len(args))):
+                if Path(args[index]).name == "ros2" and args[index+1:index+2] == ["launch"]:
+                    mode = expected.get(tuple(args[index+2:index+4]))
+                    if mode:
+                        launches.append(dict(mode=mode, pid=int(proc.name)))
+        publishers = self.publisher_ids()
+        with self.lock:
+            self.launches = launches
+            if self.map_publishers and self.map_publishers.isdisjoint(publishers):
+                self.map_revision = ""
+                self.map_stamp = None
+                self.map_snapshot = None
+                self.map_publishers = set()
+
+    def publisher_ids(self):
+        return {bytes(endpoint.endpoint_gid) for endpoint in self.get_publishers_info_by_topic("/map")}
+
+    def receive_map(self, msg):
+        info = msg.info
+        if (msg.header.frame_id != "map" or info.width * info.height != len(msg.data)
+                or not len(msg.data) or info.resolution <= 0):
+            return
+        cells = np.frombuffer(msg.data, dtype=np.int8).reshape(info.height, info.width)
+        pixels = np.where(cells < 0, 205, np.rint(254 * (1 - cells / 100))).astype(np.uint8)
+        origin = info.origin
+        q = origin.orientation
+        yaw = math.atan2(2 * (q.w*q.z + q.x*q.y), 1 - 2 * (q.y*q.y + q.z*q.z))
+        snapshot = dict(width=info.width, height=info.height, resolution=info.resolution,
+                        origin=[origin.position.x, origin.position.y, yaw], negate=0)
+        data = pixels[::-1].tobytes()
+        revision = hashlib.sha256(json.dumps(snapshot).encode() + data).hexdigest()
+        publishers = self.publisher_ids()
+        with self.lock:
+            self.map_publishers = publishers
+            if revision != self.map_revision:
+                snapshot["pgm_base64"] = base64.b64encode(data).decode()
+                self.map_snapshot, self.map_revision = snapshot, revision
+            self.map_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+
+    def live(self, known_revision):
+        pose = None
+        try:
+            tf = self.transforms.lookup_transform("map", "base_footprint", rclpy.time.Time())
+            stamp = tf.header.stamp
+            age = (self.get_clock().now().nanoseconds - stamp.sec * 10**9 - stamp.nanosec) / 1e9
+            if -1 <= age <= 2:
+                t, q = tf.transform.translation, tf.transform.rotation
+                pose = dict(x=t.x, y=t.y, yaw=math.atan2(2*(q.w*q.z + q.x*q.y),
+                                                        1-2*(q.y*q.y + q.z*q.z)), ageSec=age)
+        except TransformException:
+            pass
+        with self.lock:
+            result = dict(revision=self.map_revision, stamp=self.map_stamp, pose=pose)
+            if known_revision != self.map_revision:
+                result["snapshot"] = self.map_snapshot
+            scans = list(reversed(self.scans))
+        result["scan"] = self.scan_points(scans)
+        result["health"] = self.health()
+        return result
+
+    def scan_points(self, scans):
+        for received, msg in scans:
+            if time.monotonic() - received > 2:
+                return []
+            try:
+                tf = self.transforms.lookup_transform("map", msg.header.frame_id,
+                                                      rclpy.time.Time.from_msg(msg.header.stamp))
+                break
+            except TransformException:
+                continue
+        else:
+            return []
+        q, t = tf.transform.rotation, tf.transform.translation
+        # Project the laser plane into map XY, including any sensor roll or pitch.
+        xx, xy = 1-2*(q.y*q.y+q.z*q.z), 2*(q.x*q.y-q.z*q.w)
+        yx, yy = 2*(q.x*q.y+q.z*q.w), 1-2*(q.x*q.x+q.z*q.z)
+        points = []
+        for i in range(0, len(msg.ranges), max(1, math.ceil(len(msg.ranges)/180))):
+            r = msg.ranges[i]
+            if math.isfinite(r) and msg.range_min <= r <= msg.range_max:
+                angle = msg.angle_min + i * msg.angle_increment
+                x, y = r*math.cos(angle), r*math.sin(angle)
+                points.append([round(t.x + xx*x + xy*y, 3), round(t.y + yx*x + yy*y, 3)])
+        return points
 
     def receive_battery(self, msg):
         with self.lock:
@@ -46,7 +158,7 @@ class Observer(Node):
             topics = {topic: {"ageMs": int((time.monotonic() - seen) * 1000),
                             "sourceStampNs": stamp.sec * 10**9 + stamp.nanosec}
                     for topic, (seen, stamp) in self.seen.items()}
-            health = {"topics": topics}
+            health = {"topics": topics, "launches": self.launches}
             if self.battery:
                 seen, millivolts = self.battery
                 health["battery"] = {"millivolts": millivolts, "ageMs": int((time.monotonic() - seen) * 1000)}
@@ -58,6 +170,16 @@ def snapshot_handler(node):
 
     class Snapshot(BaseHTTPRequestHandler):
         def do_GET(self):
+            path, _, revision = self.path.partition("?known=")
+            if path == "/live":
+                data = json.dumps(node.live(revision)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if self.path != "/preview.jpg":
                 self.send_error(404)
                 return
@@ -95,6 +217,7 @@ def main():
 
     def heartbeat():
         while not stopped.is_set():
+            node.update_launches()
             body = {"robotId": robot, "bootId": boot, "softwareVersion": "rosorin-observer/1",
                     "state": "idle", "protocolVersion": "1.0", "latestLocalEventSequence": 0,
                     "acceptCommands": False, "health": node.health(),
