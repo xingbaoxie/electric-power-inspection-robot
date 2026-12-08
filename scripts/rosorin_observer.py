@@ -45,6 +45,8 @@ class Observer(Node):
         self.amcl = None
         self.free_cells = None
         self.odom_motion = None
+        self.odom_stationary_since = None
+        self.odom_source_ns = 0
         self.nav_goals = {}
         self.pose_client = self.create_client(SetInitialPose, "/set_initial_pose")
         for action in ("navigate_to_pose", "navigate_through_poses", "follow_waypoints", "follow_path"):
@@ -156,8 +158,17 @@ class Observer(Node):
             self.seen[topic] = (time.monotonic(), msg.header.stamp)
             if isinstance(msg, Odometry):
                 twist = msg.twist.twist
-                self.odom_motion = (time.monotonic(), math.hypot(twist.linear.x, twist.linear.y) < 0.02
-                                    and abs(twist.angular.z) < 0.05)
+                now = time.monotonic()
+                stamp = msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec
+                fresh = (stamp > self.odom_source_ns and
+                         0 <= self.get_clock().now().nanoseconds - stamp <= 350_000_000)
+                stationary = fresh and math.hypot(twist.linear.x, twist.linear.y) < 0.02 and abs(twist.angular.z) < 0.05
+                if not stationary:
+                    self.odom_stationary_since = None
+                elif self.odom_stationary_since is None or now - self.odom_motion[0] > 0.35:
+                    self.odom_stationary_since = now
+                self.odom_motion = (now, stationary)
+                self.odom_source_ns = stamp
             if isinstance(msg, Image):
                 self.rgb = (time.monotonic(), msg)
             elif isinstance(msg, LaserScan):
@@ -385,7 +396,15 @@ def main():
         uploader = MapUploadWorker(DeploymentStore(root / "upload"), robot)
         uploader.token = token
         uploader.start()
-        operations = MappingOperations(node, root, Path(os.environ["ROSORIN_OPERATIONS_TOKEN_FILE"]).read_text().strip(), uploader)
+        single_goal = None
+        if os.getenv("ROSORIN_SINGLE_GOAL_LINK_TIMEOUT_SEC"):
+            from rosorin_single_goal import SingleGoal
+            timeout = float(os.environ["ROSORIN_SINGLE_GOAL_LINK_TIMEOUT_SEC"])
+            if not math.isfinite(timeout) or timeout <= 0:
+                raise ValueError("Invalid single-goal link timeout")
+            single_goal = SingleGoal(node, timeout)
+        operations = MappingOperations(node, root, Path(os.environ["ROSORIN_OPERATIONS_TOKEN_FILE"]).read_text().strip(),
+                                       uploader, single_goal)
     server = ThreadingHTTPServer(("127.0.0.1", int(os.getenv("ROSORIN_PREVIEW_PORT", "18086"))), snapshot_handler(node, operations))
     stopped = threading.Event()
 
@@ -400,7 +419,10 @@ def main():
                 "Content-Type": "application/json", "Authorization": "Bearer " + token})
             try:
                 with urllib.request.urlopen(req, timeout=2) as response:
-                    if json.load(response).get("command"):
+                    reply = json.load(response)
+                    if operations and operations.single_goal and isinstance(reply, dict) and "command" in reply:
+                        operations.single_goal.heartbeat()
+                    if isinstance(reply, dict) and reply.get("command"):
                         node.get_logger().error("Unexpected command ignored by observer")
             except (ValueError, OSError) as exc:
                 node.get_logger().warning(f"Heartbeat failed: {exc}")

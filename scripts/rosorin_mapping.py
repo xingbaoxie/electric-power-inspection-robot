@@ -29,8 +29,10 @@ def process_key(pid):
 
 
 class MappingOperations:
-    def __init__(self, node, root, token, uploader):
+    def __init__(self, node, root, token, uploader, single_goal=None):
         self.node = node
+        self.single_goal = single_goal
+        self.goal_cancellations = {}
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.token = token
@@ -46,8 +48,17 @@ class MappingOperations:
         """)
         if "kind" not in {r["name"] for r in self.db.execute("PRAGMA table_info(session)")}:
             self.db.execute("ALTER TABLE session ADD COLUMN kind TEXT NOT NULL DEFAULT 'MAP_START'")
+        interrupted = self.db.execute("SELECT * FROM operations WHERE state IN ('RUNNING','UNCONFIRMED')").fetchall()
         self.db.execute("UPDATE operations SET state='FAILED',reason='INTERRUPTED' WHERE state='RUNNING'")
+        for row in interrupted:
+            if json.loads(row["body"])["kind"] == "NAV_GOAL":
+                self.db.execute("UPDATE operations SET state='UNCONFIRMED',reason='PROCESS_RESTARTED' WHERE id=?", (row["id"],))
         self.db.commit()
+        if single_goal:
+            for row in interrupted:
+                request = json.loads(row["body"])
+                if request["kind"] == "NAV_GOAL":
+                    self.start_goal_worker(row["id"], request["params"], recover=True)
 
     def navigation_asset(self, verify=False):
         config = self.root.parent / "navigation" / "selected.json"
@@ -146,6 +157,9 @@ class MappingOperations:
             state = self.status()
             row = self.db.execute("SELECT id FROM operations WHERE operator=? ORDER BY updated DESC LIMIT 1",
                                   (operator,)).fetchone()
+            state["singleGoalEnabled"] = self.single_goal is not None
+            if self.single_goal:
+                state["goalWindow"] = str(time.monotonic_ns())
             state["navigationMap"] = self.navigation_asset()
             state["lastOperation"] = self.result(row["id"], operator) if row else None
             return state
@@ -163,23 +177,29 @@ class MappingOperations:
                     asset = upload.get("map_asset_id", "")
                     state = "SUCCEEDED" if asset else upload["status"]
                     reason = upload.get("last_error", "")
-            return dict(opId=op_id, kind=request["kind"], state=state, reason=reason, mapAssetId=asset,
+            goal_id = op_id if request["kind"] == "NAV_GOAL" else request["params"].get("goalId")
+            if request["kind"] == "NAV_CANCEL":
+                goal = self.db.execute("SELECT state,reason FROM operations WHERE id=?", (goal_id,)).fetchone()
+                state, reason = goal["state"], goal["reason"]
+            return dict(opId=op_id, goalId=goal_id, kind=request["kind"], state=state, reason=reason, mapAssetId=asset,
                         savedLocally=bool(row["task"] or (self.root / op_id / "saved").exists()))
 
     def submit(self, op_id, operator, body):
         try:
-            if str(UUID(op_id)) != op_id:
+            if str(UUID(op_id)) != op_id or UUID(op_id).int == 0:
                 raise ValueError()
         except ValueError:
             raise OperationError(422, "INVALID_REQUEST_ID")
         if not operator or not isinstance(body, dict):
             raise OperationError(422, "INVALID_REQUEST")
         kind, params = body.get("kind"), body.get("params")
-        if kind not in ("MAP_START", "MAP_STOP", "MAP_SAVE", "MAP_LOAD", "NAV_STOP", "SET_INITIAL_POSE") or not isinstance(params, dict):
+        if kind not in ("MAP_START", "MAP_STOP", "MAP_SAVE", "MAP_LOAD", "NAV_STOP", "SET_INITIAL_POSE", "NAV_GOAL", "NAV_CANCEL") or not isinstance(params, dict):
             raise OperationError(422, "INVALID_OPERATION")
         fields = {"MAP_LOAD": {"mapAssetId"}, "NAV_STOP": {"sessionId"}, "MAP_START": set(), "MAP_STOP": {"sessionId"}, "MAP_SAVE": {"sessionId", "name"}}
-        pose_fields = {"x", "y", "yaw"} if kind == "SET_INITIAL_POSE" else set()
+        pose_fields = {"x", "y", "yaw"} if kind in ("SET_INITIAL_POSE", "NAV_GOAL") else set()
         fields["SET_INITIAL_POSE"] = pose_fields | {"sessionId", "revision"}
+        fields["NAV_GOAL"] = fields["SET_INITIAL_POSE"] | {"goalWindow"}
+        fields["NAV_CANCEL"] = {"sessionId", "goalId"}
         if (set(params) != fields[kind]
                 or any(not isinstance(params[k], str) for k in fields[kind] - pose_fields)
                 or any(type(params[k]) not in (int, float) or abs(params[k]) > 1e9
@@ -200,6 +220,20 @@ class MappingOperations:
                     self.db.execute("UPDATE operations SET state='UPLOADING',task=?,reason='' WHERE id=?", (task, op_id))
                     self.db.commit()
                 return self.result(op_id, operator)
+            if kind == "NAV_CANCEL":
+                target = self.db.execute("SELECT * FROM operations WHERE id=? AND operator=?",
+                                         (params["goalId"], operator)).fetchone()
+                if not target or json.loads(target["body"])["kind"] != "NAV_GOAL":
+                    raise OperationError(404, "GOAL_NOT_FOUND")
+                if json.loads(target["body"])["params"]["sessionId"] != params["sessionId"]:
+                    raise OperationError(409, "SESSION_CHANGED")
+                pending_cancel = self.goal_cancellations.get(params["goalId"])
+                if pending_cancel:
+                    pending_cancel.set()
+                self.db.execute("INSERT INTO operations(id,operator,body,state,updated) VALUES(?,?,?,'LINKED',?)",
+                                (op_id, operator, encoded, time.time()))
+                self.db.commit()
+                return self.result(op_id, operator)
             if self.db.execute("SELECT 1 FROM operations WHERE state='RUNNING'").fetchone():
                 raise OperationError(409, "OPERATION_BUSY")
             state = self.status()
@@ -217,6 +251,13 @@ class MappingOperations:
                     raise OperationError(409, "OWNER_CONFLICT")
                 if kind == "MAP_STOP" and state["mode"] != "MANAGED_MAPPING":
                     raise OperationError(409, "EXTERNAL_SESSION")
+                if kind == "NAV_GOAL":
+                    if self.single_goal is None:
+                        raise OperationError(409, "SINGLE_GOAL_DISABLED")
+                    if self.db.execute("SELECT 1 FROM operations WHERE state='UNCONFIRMED' AND json_extract(body,'$.params.sessionId')=?",
+                                       (params["sessionId"],)).fetchone():
+                        raise OperationError(409, "GOAL_RESULT_UNKNOWN")
+                    self.validate_goal(state, params)
                 if kind == "SET_INITIAL_POSE":
                     self.validate_pose(state, params)
                 if kind == "NAV_STOP" and state["mode"] != "MANAGED_NAVIGATION":
@@ -228,8 +269,65 @@ class MappingOperations:
             self.db.execute("INSERT INTO operations(id,operator,body,state,updated) VALUES(?,?,?,'RUNNING',?)",
                             (op_id, operator, encoded, time.time()))
             self.db.commit()
-            threading.Thread(target=self.run, args=(op_id, operator, kind, params), daemon=True).start()
+            if kind == "NAV_GOAL":
+                self.start_goal_worker(op_id, params)
+            else:
+                threading.Thread(target=self.run, args=(op_id, operator, kind, params), daemon=True).start()
             return self.result(op_id, operator)
+
+    def validate_goal(self, state, params):
+        window = params["goalWindow"]
+        if (not re.fullmatch(r"[0-9]{1,20}", window)
+                or not 0 <= time.monotonic_ns() - int(window) <= 10_000_000_000):
+            raise OperationError(409, "GOAL_REQUEST_EXPIRED")
+        self.validate_pose(state, params)
+        live = self.node.live(self.node.map_revision)
+        lifecycle = live["navigation"]["lifecycle"]
+        if (not self.single_goal.link_ok() or not self.single_goal.client.server_is_ready()
+                or not live["pose"] or not live["scan"] or not live["navigation"]["amclStamp"]
+                or any(lifecycle.get(k) != "active" for k in ("controller_server", "bt_navigator"))):
+            raise OperationError(409, "NAV_OR_LINK_UNAVAILABLE")
+
+    def start_goal_worker(self, op_id, params, recover=False):
+        cancellation = threading.Event()
+        self.goal_cancellations[op_id] = cancellation
+        threading.Thread(target=self.track_goal, args=(op_id, params, cancellation, recover), daemon=True).start()
+
+    def track_goal(self, op_id, params, cancellation, recover):
+        def update(state, reason):
+            with self.lock:
+                self.db.execute("UPDATE operations SET state=?,reason=?,updated=? WHERE id=?",
+                                (state, reason, time.time(), op_id))
+                if state != "RUNNING":
+                    self.goal_cancellations.pop(op_id, None)
+                self.db.commit()
+        if not recover:
+            try:
+                with self.lock:
+                    self.validate_goal(self.status(), params)
+            except Exception as exc:
+                update("FAILED", str(exc)[:240])
+                return
+        try:
+            state, reason = self.single_goal.execute(op_id, params, cancellation,
+                                                     lambda value: update("RUNNING", value), recover)
+            if state in ("SUCCEEDED", "CANCELED", "FAILED") and reason not in ("GOAL_REJECTED", "NAV_OR_LINK_UNAVAILABLE"):
+                update("RUNNING", "WAITING_STOP_OBSERVATION")
+                terminal = time.monotonic()
+                for _ in range(50):
+                    with self.node.lock:
+                        since = self.node.odom_stationary_since
+                        motion = self.node.odom_motion
+                    if (since is not None and motion and time.monotonic() - motion[0] < 0.35
+                            and motion[0] - max(terminal, since) >= 0.5):
+                        break
+                    time.sleep(0.1)
+                else:
+                    reason = (reason + " " if reason else "") + "STOP_UNCONFIRMED"
+                    state = "UNCONFIRMED"
+        except Exception as exc:
+            state, reason = "UNCONFIRMED", str(exc)[:240]
+        update(state, reason)
 
     def validate_pose(self, state, params):
         if state["mode"] != "MANAGED_NAVIGATION" or not state["ready"]:
