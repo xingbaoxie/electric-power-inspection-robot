@@ -30,3 +30,9 @@ GET /live 返回 map 坐标系的栅格、TF 位姿、激光点与单路健康�
 运维先将已确认可用的地图暂存在 ROSORIN_MAPPING_DIR 同级的 navigation/<assetId>/ 目录，保留同名 YAML、PGM。navigation/selected.json 指定 assetId、name（文件名前缀）、siteId、yamlSha256、pgmSha256 和 gridSha256。gridSha256 的输入依次为小端格式的宽、高（uint32）、分辨率（float32）、原点 x、y、yaw（float64）和 ROS 顺序的 int8 占据数据。当前版本一次提供一张预置地图。
 
 现场在「建图管理 → 现场建图」点击「加载地图并启动导航」。MAP_LOAD 校验两份文件，确认底盘驱动可由厂商入口完整启动后，将地图绝对路径传给 navigation.launch.py。页面显示「导航地图已核验」需要 map_server 进入 active 且实际 /map 与预期栅格摘要相同。定位另看 AMCL 估计及 TF，导航执行节点另看生命周期。NAV_STOP 以当前操作员和 sessionId 核对启动归属后结束会话。
+
+在当前无命名空间的 ROSOrin 麦轮车上，如果开机后已经有唯一且持续更新的雷达、里程计和 IMU，MAP_LOAD 复用厂商底盘，直接启动 navigation/launch/include/bringup.launch.py，传入相同的导航参数文件和地图 YAML。退出这个会话只结束平台启动的导航进程组。冷启动仍可拉起完整厂商导航。
+
+## 现场设置初始位姿
+
+在「现场建图」加载地图，等待地图核验通过、AMCL 激活。保持小车静止，在自由区域从车身实际位置沿车头方向拖动，核对预览后点「确认初始位姿」。SET_INITIAL_POSE 作业使用当前 sessionId、栅格 revision 和 map 坐标 x、y（米）、yaw（弧度）。车端检查会话归属、地图内容、自由栅格、活动目标和最近里程计，调用 Humble 的 /set_initial_pose 服务。页面回执表示服务已返回且收到时间戳晚于请求的新 /amcl_pose。定位精度需要现场对照车头、墙线和激光回波。若服务或更新超时，先查看当前车标再决定是否重新选点。

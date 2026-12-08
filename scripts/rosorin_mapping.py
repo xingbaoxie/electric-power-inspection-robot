@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -102,9 +103,21 @@ class MappingOperations:
         asset = self.navigation_asset(verify=True)
         if not asset or asset["assetId"] != asset_id:
             raise OperationError(409, "MAP_NOT_STAGED")
-        if self.launch_command()[2] != "slam" or self.node.count_publishers("/imu"):
-            raise OperationError(409, "BASE_PARTIALLY_ACTIVE")
+        base = self.launch_command()
         prefix = self.root.parent / "navigation" / asset_id / asset["name"]
+        if base[2].endswith("/slam_base.launch.py"):
+            profile_path = os.environ.get("ROSORIN_BRINGUP_PROFILE")
+            profile = json.loads(Path(profile_path).read_text()) if profile_path else {}
+            if (profile.get("HOST") != "/" or profile.get("MACHINE_TYPE") != "ROSOrin_Mecanum"
+                    or self.node.count_publishers("/imu") != 1
+                    or self.node.health()["topics"].get("/imu", {}).get("ageMs", 99999) > 2000):
+                raise OperationError(409, "BASE_NOT_READY")
+            nav = "/home/ubuntu/ros2_ws/src/navigation"
+            return ["ros2", "launch", nav + "/launch/include/bringup.launch.py",
+                    "map:=" + str(prefix.with_suffix(".yaml")),
+                    "params_file:=" + nav + "/config/nav2_params.yaml", "use_teb:=true"]
+        if self.node.count_publishers("/imu"):
+            raise OperationError(409, "BASE_PARTIALLY_ACTIVE")
         return ["ros2", "launch", "navigation", "navigation.launch.py", "map:=" + str(prefix)]
 
     def launch_command(self):
@@ -162,10 +175,15 @@ class MappingOperations:
         if not operator or not isinstance(body, dict):
             raise OperationError(422, "INVALID_REQUEST")
         kind, params = body.get("kind"), body.get("params")
-        if kind not in ("MAP_START", "MAP_STOP", "MAP_SAVE", "MAP_LOAD", "NAV_STOP") or not isinstance(params, dict):
+        if kind not in ("MAP_START", "MAP_STOP", "MAP_SAVE", "MAP_LOAD", "NAV_STOP", "SET_INITIAL_POSE") or not isinstance(params, dict):
             raise OperationError(422, "INVALID_OPERATION")
         fields = {"MAP_LOAD": {"mapAssetId"}, "NAV_STOP": {"sessionId"}, "MAP_START": set(), "MAP_STOP": {"sessionId"}, "MAP_SAVE": {"sessionId", "name"}}
-        if set(params) != fields[kind] or not all(isinstance(v, str) for v in params.values()):
+        pose_fields = {"x", "y", "yaw"} if kind == "SET_INITIAL_POSE" else set()
+        fields["SET_INITIAL_POSE"] = pose_fields | {"sessionId", "revision"}
+        if (set(params) != fields[kind]
+                or any(not isinstance(params[k], str) for k in fields[kind] - pose_fields)
+                or any(type(params[k]) not in (int, float) or abs(params[k]) > 1e9
+                       or not math.isfinite(params[k]) for k in pose_fields)):
             raise OperationError(422, "INVALID_PARAMETERS")
         if kind == "MAP_SAVE" and not re.fullmatch(r"[\w-]{1,64}", params["name"], re.ASCII):
             raise OperationError(422, "INVALID_MAP_NAME")
@@ -199,6 +217,8 @@ class MappingOperations:
                     raise OperationError(409, "OWNER_CONFLICT")
                 if kind == "MAP_STOP" and state["mode"] != "MANAGED_MAPPING":
                     raise OperationError(409, "EXTERNAL_SESSION")
+                if kind == "SET_INITIAL_POSE":
+                    self.validate_pose(state, params)
                 if kind == "NAV_STOP" and state["mode"] != "MANAGED_NAVIGATION":
                     raise OperationError(409, "NOT_MANAGED_NAVIGATION")
                 if kind == "MAP_SAVE" and state["mode"] not in ("MANAGED_MAPPING", "EXTERNAL_MAPPING"):
@@ -211,12 +231,23 @@ class MappingOperations:
             threading.Thread(target=self.run, args=(op_id, operator, kind, params), daemon=True).start()
             return self.result(op_id, operator)
 
+    def validate_pose(self, state, params):
+        if state["mode"] != "MANAGED_NAVIGATION" or not state["ready"]:
+            raise OperationError(409, "NOT_MANAGED_NAVIGATION")
+        if state["sessionId"] != params["sessionId"]:
+            raise OperationError(409, "SESSION_CHANGED")
+        self.node.validate_initial_pose(params)
+
     def run(self, op_id, operator, kind, params):
         task, reason, status = "", "", "SUCCEEDED"
         try:
             folder = self.root / op_id
             folder.mkdir()
-            if kind == "MAP_SAVE":
+            if kind == "SET_INITIAL_POSE":
+                with self.lock:
+                    self.validate_pose(self.status(), params)
+                self.node.set_initial_pose(params)
+            elif kind == "MAP_SAVE":
                 prefix = folder / params["name"]
                 subprocess.run(["ros2", "run", "nav2_map_server", "map_saver_cli", "-t", "/map",
                                 "-f", str(prefix), "--mode", "trinary", "--fmt", "pgm",

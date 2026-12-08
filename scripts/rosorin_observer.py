@@ -18,6 +18,8 @@ from cv_bridge import CvBridge
 import numpy as np
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from lifecycle_msgs.srv import GetState
+from action_msgs.msg import GoalStatusArray
+from nav2_msgs.srv import SetInitialPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from tf2_ros import Buffer, TransformException, TransformListener
 from rclpy.node import Node
@@ -41,6 +43,14 @@ class Observer(Node):
         self.launches = []
         self.grid_hash = ""
         self.amcl = None
+        self.free_cells = None
+        self.odom_motion = None
+        self.nav_goals = {}
+        self.pose_client = self.create_client(SetInitialPose, "/set_initial_pose")
+        for action in ("navigate_to_pose", "navigate_through_poses", "follow_waypoints", "follow_path"):
+            self.create_subscription(GoalStatusArray, "/" + action + "/_action/status",
+                                     lambda msg, a=action: self.receive_goals(a, msg),
+                                     QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.nav_states = {}
         self.state_calls = {}
         self.state_clients = {name: self.create_client(GetState, "/" + name + "/get_state")
@@ -63,6 +73,57 @@ class Observer(Node):
         if msg.header.frame_id == "map":
             with self.lock:
                 self.amcl = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+
+    def receive_goals(self, action, msg):
+        with self.lock:
+            self.nav_goals[action] = any(goal.status in (1, 2, 3) for goal in msg.status_list)
+
+    def validate_initial_pose(self, params):
+        from rosorin_mapping import OperationError
+        with self.lock:
+            if not self.map_snapshot or self.map_revision != params["revision"]:
+                raise OperationError(409, "MAP_CHANGED")
+            if self.nav_states.get("amcl") != "active" or not self.pose_client.service_is_ready():
+                raise OperationError(409, "AMCL_NOT_READY")
+            if any(self.nav_goals.values()) or not self.odom_motion:
+                raise OperationError(409, "ROBOT_NOT_STATIONARY")
+            received, stationary = self.odom_motion
+            if not stationary or time.monotonic() - received > 1:
+                raise OperationError(409, "ROBOT_NOT_STATIONARY")
+            meta = self.map_snapshot
+            ox, oy, yaw = meta["origin"]
+            dx, dy = params["x"] - ox, params["y"] - oy
+            col = math.floor((dx * math.cos(yaw) + dy * math.sin(yaw)) / meta["resolution"])
+            row = math.floor((-dx * math.sin(yaw) + dy * math.cos(yaw)) / meta["resolution"])
+            if (abs(params["yaw"]) > math.pi or not 0 <= col < meta["width"]
+                    or not 0 <= row < meta["height"] or not self.free_cells[row, col]):
+                raise OperationError(422, "INVALID_MAP_POSE")
+
+    def set_initial_pose(self, params):
+        request = SetInitialPose.Request()
+        now = self.get_clock().now()
+        request.pose.header.frame_id = "map"
+        request.pose.header.stamp = now.to_msg()
+        pose = request.pose.pose
+        pose.pose.position.x, pose.pose.position.y = float(params["x"]), float(params["y"])
+        pose.pose.orientation.z = math.sin(params["yaw"] / 2)
+        pose.pose.orientation.w = math.cos(params["yaw"] / 2)
+        pose.covariance[0], pose.covariance[7], pose.covariance[35] = 0.25, 0.25, 0.0685
+        future = self.pose_client.call_async(request)
+        completed = threading.Event()
+        future.add_done_callback(lambda _: completed.set())
+        if not completed.wait(5):
+            self.pose_client.remove_pending_request(future)
+            raise RuntimeError("POSE_SERVICE_UNCONFIRMED")
+        future.result()
+        for _ in range(60):
+            with self.lock:
+                if self.map_revision != params["revision"]:
+                    raise RuntimeError("MAP_CHANGED")
+                if self.amcl and self.amcl > now.nanoseconds / 1e9:
+                    return
+            time.sleep(0.1)
+        raise RuntimeError("AMCL_UPDATE_UNCONFIRMED")
 
     def poll_navigation(self):
         for name, client in self.state_clients.items():
@@ -93,6 +154,10 @@ class Observer(Node):
     def receive(self, topic, msg):
         with self.lock:
             self.seen[topic] = (time.monotonic(), msg.header.stamp)
+            if isinstance(msg, Odometry):
+                twist = msg.twist.twist
+                self.odom_motion = (time.monotonic(), math.hypot(twist.linear.x, twist.linear.y) < 0.02
+                                    and abs(twist.angular.z) < 0.05)
             if isinstance(msg, Image):
                 self.rgb = (time.monotonic(), msg)
             elif isinstance(msg, LaserScan):
@@ -110,6 +175,8 @@ class Observer(Node):
             for index in range(min(2, len(args))):
                 if Path(args[index]).name == "ros2" and args[index+1:index+2] == ["launch"]:
                     mode = expected.get(tuple(args[index+2:index+4]))
+                    if args[index+2:index+3] == ["/home/ubuntu/ros2_ws/src/navigation/launch/include/bringup.launch.py"]:
+                        mode = "厂商导航"
                     if mode:
                         launches.append(dict(mode=mode, pid=int(proc.name)))
         publishers = self.publisher_ids()
@@ -119,6 +186,7 @@ class Observer(Node):
                 self.map_revision = ""
                 self.map_stamp = None
                 self.map_snapshot = None
+                self.free_cells = None
                 self.grid_hash = ""
                 self.map_publishers = set()
 
@@ -143,6 +211,7 @@ class Observer(Node):
         with self.lock:
             self.map_publishers = publishers
             if revision != self.map_revision:
+                self.free_cells = cells == 0
                 snapshot["pgm_base64"] = base64.b64encode(data).decode()
                 self.map_snapshot, self.map_revision = snapshot, revision
                 geometry = struct.pack("<IIfddd", info.width, info.height, info.resolution,
