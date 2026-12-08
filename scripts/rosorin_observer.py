@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import struct
 import threading
 import time
 import urllib.request
@@ -15,6 +16,8 @@ import cv2
 import rclpy
 from cv_bridge import CvBridge
 import numpy as np
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from lifecycle_msgs.srv import GetState
 from nav_msgs.msg import OccupancyGrid, Odometry
 from tf2_ros import Buffer, TransformException, TransformListener
 from rclpy.node import Node
@@ -36,6 +39,15 @@ class Observer(Node):
         self.map_revision = ""
         self.map_stamp = None
         self.launches = []
+        self.grid_hash = ""
+        self.amcl = None
+        self.nav_states = {}
+        self.state_calls = {}
+        self.state_clients = {name: self.create_client(GetState, "/" + name + "/get_state")
+                              for name in ("map_server", "amcl", "bt_navigator", "controller_server")}
+        self.create_timer(2, self.poll_navigation)
+        self.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.receive_amcl,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.transforms = Buffer()
         self.listener = TransformListener(self.transforms, self)
         self.create_subscription(OccupancyGrid, "/map", self.receive_map,
@@ -46,6 +58,37 @@ class Observer(Node):
                             ("/ascamera/camera_publisher/rgb0/image", Image)]:
             self.create_subscription(kind, topic, lambda msg, t=topic: self.receive(t, msg),
                                      qos_profile_sensor_data)
+
+    def receive_amcl(self, msg):
+        if msg.header.frame_id == "map":
+            with self.lock:
+                self.amcl = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
+
+    def poll_navigation(self):
+        for name, client in self.state_clients.items():
+            pending = self.state_calls.get(name)
+            label = "unknown"
+            if pending:
+                future, started = pending
+                if future.done():
+                    try:
+                        label = future.result().current_state.label
+                    except Exception as exc:
+                        self.get_logger().debug(str(exc))
+                    del self.state_calls[name]
+                elif time.monotonic() - started < 4:
+                    continue
+                else:
+                    client.remove_pending_request(future)
+                    del self.state_calls[name]
+            if client.service_is_ready():
+                self.state_calls[name] = (client.call_async(GetState.Request()), time.monotonic())
+            else:
+                label = "unavailable"
+            with self.lock:
+                self.nav_states[name] = label
+                if name == "amcl" and label == "unavailable":
+                    self.amcl = None
 
     def receive(self, topic, msg):
         with self.lock:
@@ -76,6 +119,7 @@ class Observer(Node):
                 self.map_revision = ""
                 self.map_stamp = None
                 self.map_snapshot = None
+                self.grid_hash = ""
                 self.map_publishers = set()
 
     def publisher_ids(self):
@@ -101,6 +145,9 @@ class Observer(Node):
             if revision != self.map_revision:
                 snapshot["pgm_base64"] = base64.b64encode(data).decode()
                 self.map_snapshot, self.map_revision = snapshot, revision
+                geometry = struct.pack("<IIfddd", info.width, info.height, info.resolution,
+                                       origin.position.x, origin.position.y, yaw)
+                self.grid_hash = hashlib.sha256(geometry + cells.tobytes()).hexdigest()
             self.map_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
 
     def live(self, known_revision):
@@ -116,7 +163,9 @@ class Observer(Node):
         except TransformException:
             pass
         with self.lock:
-            result = dict(revision=self.map_revision, stamp=self.map_stamp, pose=pose)
+            result = dict(revision=self.map_revision, stamp=self.map_stamp, pose=pose,
+                          navigation=dict(gridSha256=self.grid_hash, lifecycle=dict(self.nav_states),
+                                          amclStamp=self.amcl))
             if known_revision != self.map_revision:
                 result["snapshot"] = self.map_snapshot
             scans = list(reversed(self.scans))

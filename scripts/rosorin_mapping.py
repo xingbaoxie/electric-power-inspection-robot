@@ -1,4 +1,5 @@
 """Persist and supervise ROSOrin mapping jobs, including ownership of the launch group."""
+import hashlib
 import hmac
 import json
 import os
@@ -42,8 +43,24 @@ class MappingOperations:
             reason TEXT NOT NULL DEFAULT '', task TEXT NOT NULL DEFAULT '', updated REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, pid INTEGER, operator TEXT);
         """)
+        if "kind" not in {r["name"] for r in self.db.execute("PRAGMA table_info(session)")}:
+            self.db.execute("ALTER TABLE session ADD COLUMN kind TEXT NOT NULL DEFAULT 'MAP_START'")
         self.db.execute("UPDATE operations SET state='FAILED',reason='INTERRUPTED' WHERE state='RUNNING'")
         self.db.commit()
+
+    def navigation_asset(self, verify=False):
+        config = self.root.parent / "navigation" / "selected.json"
+        if not config.exists():
+            return None
+        asset = json.loads(config.read_text())
+        if not re.fullmatch(r"map_[a-zA-Z0-9_]+", asset["assetId"]) or not re.fullmatch(r"[A-Za-z0-9_-]+", asset["name"]):
+            raise OperationError(409, "INVALID_MAP_MANIFEST")
+        if verify:
+            for ext in ("yaml", "pgm"):
+                path = config.parent / asset["assetId"] / (asset["name"] + "." + ext)
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != asset[ext+"Sha256"]:
+                    raise OperationError(409, "MAP_FILE_MISMATCH")
+        return asset
 
     def auth(self, header):
         if not self.token or not hmac.compare_digest(header, "Bearer " + self.token):
@@ -56,8 +73,10 @@ class MappingOperations:
         if owned:
             try:
                 if process_key(owned["pid"]) == owned["id"]:
-                    return dict(sessionId=owned["id"], mode="MANAGED_MAPPING", operator=owned["operator"],
-                                ready=self.ready())
+                    navigation = owned["kind"] == "MAP_LOAD"
+                    asset = self.navigation_asset() if navigation else None
+                    return dict(sessionId=owned["id"], mode="MANAGED_NAVIGATION" if navigation else "MANAGED_MAPPING",
+                                operator=owned["operator"], ready=self.nav_loaded(asset) if navigation else self.ready())
             except (ProcessLookupError, FileNotFoundError):
                 pass
         for launch in launches:
@@ -71,6 +90,22 @@ class MappingOperations:
         busy = launches or self.node.publisher_ids() or names.intersection(
             {"amcl", "bt_navigator", "controller_server", "slam_toolbox", "map_server"})
         return dict(sessionId="", mode="EXTERNAL" if busy else "IDLE", ready=False)
+
+    def nav_loaded(self, asset):
+        if not asset:
+            return False
+        with self.node.lock:
+            return (self.node.grid_hash == asset["gridSha256"]
+                    and self.node.nav_states.get("map_server") == "active")
+
+    def navigation_command(self, asset_id):
+        asset = self.navigation_asset(verify=True)
+        if not asset or asset["assetId"] != asset_id:
+            raise OperationError(409, "MAP_NOT_STAGED")
+        if self.launch_command()[2] != "slam" or self.node.count_publishers("/imu"):
+            raise OperationError(409, "BASE_PARTIALLY_ACTIVE")
+        prefix = self.root.parent / "navigation" / asset_id / asset["name"]
+        return ["ros2", "launch", "navigation", "navigation.launch.py", "map:=" + str(prefix)]
 
     def launch_command(self):
         # Refuse to start a second driver when the former launch exited only partially.
@@ -98,6 +133,7 @@ class MappingOperations:
             state = self.status()
             row = self.db.execute("SELECT id FROM operations WHERE operator=? ORDER BY updated DESC LIMIT 1",
                                   (operator,)).fetchone()
+            state["navigationMap"] = self.navigation_asset()
             state["lastOperation"] = self.result(row["id"], operator) if row else None
             return state
 
@@ -126,9 +162,9 @@ class MappingOperations:
         if not operator or not isinstance(body, dict):
             raise OperationError(422, "INVALID_REQUEST")
         kind, params = body.get("kind"), body.get("params")
-        if kind not in ("MAP_START", "MAP_STOP", "MAP_SAVE") or not isinstance(params, dict):
+        if kind not in ("MAP_START", "MAP_STOP", "MAP_SAVE", "MAP_LOAD", "NAV_STOP") or not isinstance(params, dict):
             raise OperationError(422, "INVALID_OPERATION")
-        fields = {"MAP_START": set(), "MAP_STOP": {"sessionId"}, "MAP_SAVE": {"sessionId", "name"}}
+        fields = {"MAP_LOAD": {"mapAssetId"}, "NAV_STOP": {"sessionId"}, "MAP_START": set(), "MAP_STOP": {"sessionId"}, "MAP_SAVE": {"sessionId", "name"}}
         if set(params) != fields[kind] or not all(isinstance(v, str) for v in params.values()):
             raise OperationError(422, "INVALID_PARAMETERS")
         if kind == "MAP_SAVE" and not re.fullmatch(r"[\w-]{1,64}", params["name"], re.ASCII):
@@ -149,10 +185,13 @@ class MappingOperations:
             if self.db.execute("SELECT 1 FROM operations WHERE state='RUNNING'").fetchone():
                 raise OperationError(409, "OPERATION_BUSY")
             state = self.status()
-            if kind == "MAP_START":
+            if kind in ("MAP_START", "MAP_LOAD"):
                 if state["mode"] != "IDLE":
                     raise OperationError(409, "MODE_IN_USE")
-                self.launch_command()
+                if kind == "MAP_LOAD":
+                    self.navigation_command(params["mapAssetId"])
+                else:
+                    self.launch_command()
             else:
                 if not state["sessionId"] or state["sessionId"] != params["sessionId"]:
                     raise OperationError(409, "SESSION_CHANGED")
@@ -160,6 +199,10 @@ class MappingOperations:
                     raise OperationError(409, "OWNER_CONFLICT")
                 if kind == "MAP_STOP" and state["mode"] != "MANAGED_MAPPING":
                     raise OperationError(409, "EXTERNAL_SESSION")
+                if kind == "NAV_STOP" and state["mode"] != "MANAGED_NAVIGATION":
+                    raise OperationError(409, "NOT_MANAGED_NAVIGATION")
+                if kind == "MAP_SAVE" and state["mode"] not in ("MANAGED_MAPPING", "EXTERNAL_MAPPING"):
+                    raise OperationError(409, "NOT_MAPPING")
                 if kind == "MAP_SAVE" and not state["ready"]:
                     raise OperationError(409, "MAP_NOT_READY")
             self.db.execute("INSERT INTO operations(id,operator,body,state,updated) VALUES(?,?,?,'RUNNING',?)",
@@ -184,13 +227,13 @@ class MappingOperations:
                 (folder / "saved").touch()
                 task = self.uploader.enqueue(prefix.with_suffix(".yaml"), prefix.with_suffix(".pgm"))["task_id"]
                 status = "UPLOADING"
-            elif kind == "MAP_START":
+            elif kind in ("MAP_START", "MAP_LOAD"):
                 with self.lock:
                     if self.status()["mode"] != "IDLE":
                         raise RuntimeError("MODE_IN_USE")
-                    command = self.launch_command()
+                    command = self.navigation_command(params["mapAssetId"]) if kind == "MAP_LOAD" else self.launch_command()
                     launch_env = {**os.environ, "need_compile": "False"}
-                    if command[2] == "slam":
+                    if command[2] in ("slam", "navigation"):
                         profile = json.loads(Path(os.environ["ROSORIN_BRINGUP_PROFILE"]).read_text())
                         for key in ("MACHINE_TYPE", "LIDAR_TYPE", "DEPTH_CAMERA_TYPE", "HOST", "MASTER"):
                             launch_env[key] = profile[key]
@@ -203,12 +246,15 @@ class MappingOperations:
                     thread.start()
                     key = process_key(child.pid)
                     self.db.execute("DELETE FROM session")
-                    self.db.execute("INSERT INTO session VALUES(?,?,?)", (key, child.pid, operator))
+                    self.db.execute("INSERT INTO session(id,pid,operator,kind) VALUES(?,?,?,?)", (key, child.pid, operator, kind))
                     self.db.commit()
                 for _ in range(100):
                     if child.poll() is not None:
-                        raise RuntimeError("SLAM_EXITED")
-                    if self.ready() and self.node.map_stamp and self.node.map_stamp >= started:
+                        raise RuntimeError("LAUNCH_EXITED")
+                    if kind == "MAP_LOAD":
+                        if self.nav_loaded(self.navigation_asset()):
+                            break
+                    elif self.ready() and self.node.map_stamp and self.node.map_stamp >= started:
                         break
                     time.sleep(.5)
                 else:
