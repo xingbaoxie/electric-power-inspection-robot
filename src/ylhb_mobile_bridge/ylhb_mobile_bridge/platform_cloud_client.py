@@ -64,6 +64,7 @@ class PlatformCloudClient:
     def __init__(self, store, bridge, robot_id: str, boot_id: str):
         self.store, self.bridge, self.robot_id, self.boot_id = store, bridge, robot_id, boot_id
         self.base_url = os.environ.get("YLHB_CLOUD_BASE_URL", "").rstrip("/")
+        self.read_only = os.getenv("YLHB_CLOUD_READ_ONLY", "false").strip().lower() in TRUE_VALUES
         self.token = os.environ.get("YLHB_CLOUD_ROBOT_TOKEN", "")
         self.configured = _safe_server_url(self.base_url).startswith("https://") and bool(self.token)
         default_enabled = os.environ.get("YLHB_CLOUD_ENABLED", "false").strip().lower() in TRUE_VALUES
@@ -279,6 +280,7 @@ class PlatformCloudClient:
         context = snapshot.get("platformContext", {})
         readiness = self._local_confirm_readiness()
         return {
+            **({"acceptCommands": False} if self.read_only else {}),
             "protocolVersion": "1.0", "robotId": self.robot_id, "bootId": self.boot_id,
             "softwareVersion": self.software_version,
             "state": HEARTBEAT_STATE_MAP.get(
@@ -291,8 +293,8 @@ class PlatformCloudClient:
             "mapPose": snapshot.get("mapPose"), "odomPose": snapshot.get("odomPose"),
             "gnssFix": snapshot.get("gnssFix"),
             "capabilities": {
-                "remoteImmediateStart": True,
-                "localConfirmStart": True,
+                "remoteImmediateStart": not self.read_only,
+                "localConfirmStart": not self.read_only,
                 "localConfirmProtocolVersion": LOCAL_CONFIRM_PROTOCOL_VERSION,
             },
             "health": {
@@ -303,6 +305,8 @@ class PlatformCloudClient:
         }
 
     def _local_confirm_readiness(self) -> Dict[str, Any]:
+        if self.read_only:
+            return {"ready": False, "error": "READ_ONLY"}
         provider = getattr(self.bridge, "local_confirm_start_readiness", None)
         if not callable(provider):
             return {"ready": False, "error": "LOCAL_CONFIRM_RUNTIME_UNAVAILABLE"}
@@ -354,6 +358,12 @@ class PlatformCloudClient:
         self.store.set_command_state(record["command_id"], state, saved)
 
     def _handle_command(self, command: Dict[str, Any]) -> None:
+        if self.read_only:
+            self._request("POST", f"/robot-api/v1/commands/{command['commandId']}/ack", {
+                "robotId": self.robot_id, "leaseToken": command.get("leaseToken", ""),
+                "status": "REJECTED", "errorMessage": "READ_ONLY",
+            })
+            return
         record = self.store.receive_cloud_command(command)
         self.store.set_cloud_state("last_received_command_id", record["command_id"])
         if record["state"] in {
@@ -416,6 +426,8 @@ class PlatformCloudClient:
         return max(0.1, float(reply.get("nextHeartbeatSec", self.active_heartbeat if command else self.idle_heartbeat)))
 
     def _recover_pending(self) -> bool:
+        if self.read_only:
+            return True
         snapshot = self.bridge.cloud_status_snapshot()
         if not snapshot:
             return False
@@ -486,6 +498,8 @@ class PlatformCloudClient:
         return True
 
     def confirm_local_start(self) -> Dict[str, Any]:
+        if self.read_only:
+            raise PlatformStoreError("READ_ONLY", "cloud commands disabled", 409)
         record = self.store.confirm_armed_start(self.robot_id, self.boot_id)
         self._enqueue(record)
         return record

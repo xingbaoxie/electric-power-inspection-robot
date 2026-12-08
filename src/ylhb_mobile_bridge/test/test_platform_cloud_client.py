@@ -709,3 +709,16 @@ def test_deployment_hashes_raw_route_and_publishes_next_local_route(tmp_path):
         pgm,
     )['idempotent'] is True
     assert not (maps_dir / 'route_patrol_003.json').exists()
+
+
+def test_read_only_client_rejects_delivery_and_skips_recovery(monkeypatch):
+    monkeypatch.setenv("YLHB_CLOUD_READ_ONLY", "true")
+    client = make_client(monkeypatch)
+    acknowledgments = []
+    monkeypatch.setattr(client, "_request", lambda *args: acknowledgments.append(args))
+    assert client._heartbeat_payload()["acceptCommands"] is False
+    client._handle_command({"commandId": "cmd-1", "type": "START", "leaseToken": "lease-1"})
+    assert acknowledgments == [("POST", "/robot-api/v1/commands/cmd-1/ack", {
+        "robotId": "robot-1", "leaseToken": "lease-1", "status": "REJECTED", "errorMessage": "READ_ONLY",
+    })]
+    assert client._recover_pending()
