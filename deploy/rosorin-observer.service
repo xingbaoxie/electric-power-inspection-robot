@@ -1,0 +1,11 @@
+[Unit]
+Description=ROSOrin read-only observer in MentorPi
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=%t/rosorin-observer.env
+ExecStart=/usr/bin/docker exec -u ubuntu -e ROSORIN_DEVICE_ID -e ROSORIN_DEVICE_TOKEN_FILE -e ROSORIN_HEARTBEAT_URL MentorPi bash -c "source /home/ubuntu/ros2_ws/install/setup.bash && exec python3 /home/ubuntu/shared/rosorin-observer/observer.py"
+ExecStop=/usr/bin/docker exec -u ubuntu MentorPi pkill -TERM -f "^python3 /home/ubuntu/shared/rosorin-observer/observer.py$"
+Restart=on-failure
+RestartSec=3

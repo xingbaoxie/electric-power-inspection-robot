@@ -8,7 +8,7 @@ import os
 import threading
 import time
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cv2
@@ -169,6 +169,8 @@ def snapshot_handler(node):
     bridge = CvBridge()
 
     class Snapshot(BaseHTTPRequestHandler):
+        timeout = 4
+
         def do_GET(self):
             path, _, revision = self.path.partition("?known=")
             if path == "/live":
@@ -212,7 +214,7 @@ def main():
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     rclpy.init()
     node = Observer()
-    server = HTTPServer(("127.0.0.1", int(os.getenv("ROSORIN_PREVIEW_PORT", "18086"))), snapshot_handler(node))
+    server = ThreadingHTTPServer(("127.0.0.1", int(os.getenv("ROSORIN_PREVIEW_PORT", "18086"))), snapshot_handler(node))
     stopped = threading.Event()
 
     def heartbeat():
