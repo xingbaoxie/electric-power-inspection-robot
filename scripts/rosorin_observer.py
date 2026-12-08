@@ -73,7 +73,8 @@ class Observer(Node):
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(UInt16, "/ros_robot_controller/battery", self.receive_battery,
                                  qos_profile_sensor_data)
-        for topic, kind in [("/odom", Odometry), ("/imu", Imu), ("/scan_raw", LaserScan),
+        self.create_subscription(Imu, "/imu", self.receive_imu, qos_profile_sensor_data)
+        for topic, kind in [("/odom", Odometry), ("/scan_raw", LaserScan),
                             ("/ascamera/camera_publisher/rgb0/image", Image)]:
             self.create_subscription(kind, topic, lambda msg, t=topic: self.receive(t, msg),
                                      qos_profile_sensor_data)
@@ -185,6 +186,10 @@ class Observer(Node):
                 self.nav_states[name] = label
                 if name == "amcl" and label == "unavailable":
                     self.amcl = None
+
+    def receive_imu(self, msg):
+        with self.lock:
+            self.seen["/imu"] = (time.monotonic(), msg.header.stamp)
 
     def receive(self, topic, msg):
         with self.lock:
@@ -415,6 +420,24 @@ class Observer(Node):
 
 def snapshot_handler(node, operations=None):
     bridge = CvBridge()
+    preview_lock = threading.Lock()
+    cached_frame = cached_jpeg = None
+
+    def latest_preview():
+        nonlocal cached_frame, cached_jpeg
+        with preview_lock:
+            with node.lock:
+                frame = node.rgb
+            if frame is None or time.monotonic() - frame[0] > 2:
+                return None, None
+            msg = frame[1]
+            if msg is not cached_frame:
+                image = bridge.imgmsg_to_cv2(msg, "bgr8")
+                ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                if not ok:
+                    return msg, None
+                cached_frame, cached_jpeg = msg, jpeg.tobytes()
+            return msg, cached_jpeg
 
     class Snapshot(BaseHTTPRequestHandler):
         timeout = 4
@@ -477,24 +500,20 @@ def snapshot_handler(node, operations=None):
             if self.path != "/preview.jpg":
                 self.send_error(404)
                 return
-            with node.lock:
-                frame = node.rgb
-            if frame is None or time.monotonic() - frame[0] > 2:
+            msg, data = latest_preview()
+            if msg is None:
                 self.send_error(503, "RGB stream stale")
                 return
-            msg = frame[1]
-            image = bridge.imgmsg_to_cv2(msg, "bgr8")
-            ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            if not ok:
+            if data is None:
                 self.send_error(503, "JPEG unavailable")
                 return
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(data.nbytes))
+            self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Source-Stamp-Ns", str(msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec))
             self.end_headers()
-            self.wfile.write(data.tobytes())
+            self.wfile.write(data)
 
     return Snapshot
 
