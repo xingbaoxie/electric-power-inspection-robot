@@ -440,6 +440,14 @@ def snapshot_handler(node, operations=None):
             return msg, cached_jpeg
 
     class Snapshot(BaseHTTPRequestHandler):
+        def end_headers(self):
+            # Tell pooled HTTP clients this HTTP/1.0 connection ends after the response.
+            if self.close_connection and not any(
+                header.lower().startswith(b"connection:") for header in self._headers_buffer
+            ):
+                self.send_header("Connection", "close")
+            super().end_headers()
+
         timeout = 4
 
         def operation_request(self, write=False):
