@@ -57,6 +57,10 @@ class RosorinPatrol:
         if (not mode.get("ready") or mode["mode"] != "MANAGED_NAVIGATION" or not asset
                 or asset["assetId"] != manifest["mapAssetId"] or asset["pgmSha256"] != manifest["mapImageSha256"]):
             raise PlatformStoreError("MAP_MISMATCH", "loaded navigation map does not match deployed revision", 409)
+        binding = mode.get("keepout")
+        if binding and (binding["routeSha"] != manifest["routeContentSha256"]
+                        or binding["deploymentId"] != manifest["deploymentId"]):
+            raise PlatformStoreError("KEEPOUT_VERSION_MISMATCH", "reload navigation for this deployment", 409)
         return mode
 
     def enqueue_cloud_command(self, cmd):
@@ -74,8 +78,10 @@ class RosorinPatrol:
                     raise PlatformStoreError("ROUTE_CHANGED", "installed route checksum mismatch")
                 doc = json.loads(raw)
                 route = next((r for r in doc["routes"] if r["id"] == cmd["executorRouteId"]), None)
-                if not route or doc.get("schedules") or any(z.get("enabled", True) for z in doc.get("keepout_zones", [])):
-                    raise PlatformStoreError("UNSUPPORTED_ROUTE", "route missing or requires schedules or a keepout filter")
+                if not route or doc.get("schedules"):
+                    raise PlatformStoreError("UNSUPPORTED_ROUTE", "route missing or requires schedules")
+                if any(z["enabled"] for z in doc.get("keepout_zones", [])) and not mode.get("keepout"):
+                    raise PlatformStoreError("KEEPOUT_NOT_LOADED", "load navigation with this deployment", 409)
                 targets = {p["id"]: p for p in doc["targets"]}
                 points = [targets[i] for i in route["target_ids"]]
                 if not points or (any(t.get("capture_photo") for t in points) and
@@ -150,6 +156,9 @@ class RosorinPatrol:
                         self.save(state)
                 else:
                     self.save({**state, "phase": "next"})
+                    if result["reason"] == "KEEPOUT_FILTER_LOST":
+                        self.interrupt("KEEPOUT_FILTER_LOST")
+                        return
                     if not (control or lost or self.recovering or result["reason"] == "PLATFORM_LINK_LOST"):
                         self.goal_failed("GOAL_TIMEOUT" if expired else result["reason"] or "GOAL_FAILED")
                         return

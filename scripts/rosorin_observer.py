@@ -19,7 +19,7 @@ import numpy as np
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from lifecycle_msgs.srv import GetState
 from action_msgs.msg import GoalStatusArray
-from nav2_msgs.srv import SetInitialPose
+from nav2_msgs.srv import GetCostmap, SetInitialPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from tf2_ros import Buffer, TransformException, TransformListener
 from rclpy.node import Node
@@ -44,6 +44,12 @@ class Observer(Node):
         self.drivers = []
         self.grid_hash = ""
         self.amcl = None
+        self.mask_topic = self.mask_sub = self.mask_hash = None
+        self.filter_grid = None
+        self.filter_costmap = self.create_client(GetCostmap, "/global_costmap/get_costmap")
+        self.filter_check = None
+        self.filter_check_after = 0.
+        self.filter_applied = False
         self.free_cells = None
         self.odom_motion = None
         self.odom_stationary_since = None
@@ -57,7 +63,7 @@ class Observer(Node):
         self.nav_states = {}
         self.state_calls = {}
         self.state_clients = {name: self.create_client(GetState, "/" + name + "/get_state")
-                              for name in ("map_server", "amcl", "bt_navigator", "controller_server")}
+                              for name in ("map_server", "amcl", "bt_navigator", "controller_server", "rosorin_mask_server", "rosorin_filter_info")}
         self.create_timer(2, self.poll_navigation)
         self.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.receive_amcl,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -228,7 +234,8 @@ class Observer(Node):
                 if Path(args[index]).name == "ros2" and args[index+1:index+2] == ["launch"]:
                     launch_names[pid] = " ".join(args[index+2:index+4])
                     mode = expected.get(tuple(args[index+2:index+4]))
-                    if args[index+2:index+3] == ["/home/ubuntu/ros2_ws/src/navigation/launch/include/bringup.launch.py"]:
+                    if args[index+2:index+3] in (["/home/ubuntu/ros2_ws/src/navigation/launch/include/bringup.launch.py"],
+                                                [str(Path(__file__).with_name("rosorin_keepout.launch.py"))]):
                         mode = "厂商导航"
                     if mode:
                         launches.append(dict(mode=mode, pid=int(proc.name)))
@@ -252,6 +259,69 @@ class Observer(Node):
 
     def publisher_ids(self):
         return {bytes(endpoint.endpoint_gid) for endpoint in self.get_publishers_info_by_topic("/map")}
+
+    def mask_matches(self, binding):
+        topic = binding["topic"] + "/mask"
+        with self.lock:
+            if self.mask_topic != topic:
+                if self.mask_sub:
+                    self.destroy_subscription(self.mask_sub)
+                self.mask_topic, self.mask_hash = topic, None
+                self.filter_grid, self.filter_applied = None, False
+                if self.filter_check is not None:
+                    self.filter_costmap.remove_pending_request(self.filter_check)
+                    self.filter_check = None
+                self.mask_sub = self.create_subscription(
+                    OccupancyGrid, topic, lambda msg: self.read_mask(topic, msg),
+                    QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            if self.mask_hash != binding["maskSha"] or not all(
+                    self.nav_states.get(n) == "active" for n in ("rosorin_mask_server", "rosorin_filter_info")):
+                self.filter_applied = False
+                return False
+            if self.filter_applied:
+                return True
+            if self.filter_check is not None:
+                if not self.filter_check.done():
+                    if time.monotonic() < self.filter_check_after + 3:
+                        return False
+                    self.filter_costmap.remove_pending_request(self.filter_check)
+                else:
+                    try:
+                        self.filter_applied = self.costmap_has_mask(self.filter_check.result().map)
+                    except Exception as exc:
+                        self.get_logger().debug(str(exc))
+                self.filter_check = None
+            if not self.filter_applied and time.monotonic() >= self.filter_check_after and self.filter_costmap.service_is_ready():
+                self.filter_check = self.filter_costmap.call_async(GetCostmap.Request())
+                self.filter_check_after = time.monotonic() + 1.
+            return self.filter_applied
+
+    def costmap_has_mask(self, costmap):
+        if self.filter_grid is None:
+            return False
+        width, height, resolution, x, y, blocked = self.filter_grid
+        m = costmap.metadata
+        if (costmap.header.frame_id != "map" or (width, height) != (m.size_x, m.size_y)
+                or abs(m.resolution - resolution) > 1e-6 or abs(m.origin.position.x - x) > 1e-5
+                or abs(m.origin.position.y - y) > 1e-5 or len(costmap.data) != width * height):
+            return False
+        return bool(np.all(np.frombuffer(costmap.data, dtype=np.uint8)[blocked] == 254))
+
+    def read_mask(self, topic, msg):
+        info = msg.info
+        origin = info.origin
+        q = origin.orientation
+        valid = (msg.header.frame_id == "map" and len(msg.data) == info.width * info.height
+                 and (q.x, q.y, q.z, abs(q.w)) == (0., 0., 0., 1.))
+        geometry = struct.pack("<IIfddd", info.width, info.height, info.resolution,
+                               origin.position.x, origin.position.y, 0.)
+        digest = hashlib.sha256(geometry + bytes(msg.data)).hexdigest() if valid else None
+        with self.lock:
+            if self.mask_topic == topic:
+                self.mask_hash = digest
+                self.filter_applied = False
+                self.filter_grid = (info.width, info.height, info.resolution, origin.position.x, origin.position.y,
+                                    np.frombuffer(msg.data, dtype=np.int8) == 100) if valid else None
 
     def receive_map(self, msg):
         info = msg.info

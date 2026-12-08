@@ -30,7 +30,7 @@ class SingleGoal:
         with self.lock:
             return self.last_heartbeat is not None and time.monotonic() - self.last_heartbeat < self.link_timeout
 
-    def execute(self, op_id, params, cancellation, phase, recover=False):
+    def execute(self, op_id, params, cancellation, phase, recover=False, filter_ready=None):
         """Called on a worker thread. Only the ROS executor processes ROS futures."""
         goal_id = RosUUID(uuid=list(UUID(op_id).bytes))
         reason = "PROCESS_RESTARTED" if recover else ""
@@ -52,6 +52,7 @@ class SingleGoal:
         result = cancel = None
         last_cancel = 0.
         accepted_cancel = False
+        next_filter_check = 0.0
         last_phase = None
         while True:
             if send is not None and send.done():
@@ -69,7 +70,7 @@ class SingleGoal:
                 if status == GoalStatus.STATUS_CANCELED:
                     return "CANCELED", reason
                 if status == GoalStatus.STATUS_SUCCEEDED:
-                    return "SUCCEEDED", ""
+                    return ("FAILED", reason) if reason == "KEEPOUT_FILTER_LOST" else ("SUCCEEDED", "")
                 if status == GoalStatus.STATUS_ABORTED:
                     return "FAILED", "NAV_ABORTED"
                 return "UNCONFIRMED", "GOAL_RESULT_UNKNOWN"
@@ -78,7 +79,15 @@ class SingleGoal:
                     reason = "OPERATOR_CANCEL"
                 elif send is not None and time.monotonic() - dispatched >= 5:
                     reason = "ACCEPTANCE_TIMEOUT"
-                elif not self.link_ok():
+                elif filter_ready and time.monotonic() >= next_filter_check:
+                    next_filter_check = time.monotonic() + 0.5
+                    try:
+                        connected = filter_ready()
+                    except Exception:
+                        connected = False
+                    if not connected:
+                        reason = "KEEPOUT_FILTER_LOST"
+                if not reason and not self.link_ok():
                     reason = "PLATFORM_LINK_LOST"
             if cancel is not None and cancel.done():
                 reply = cancel.result()

@@ -61,11 +61,11 @@ class CloudRequestError(RuntimeError):
 
 
 class PlatformCloudClient:
-    def __init__(self, store, bridge, robot_id: str, boot_id: str):
+    def __init__(self, store, bridge, robot_id: str, boot_id: str, *, token=None):
         self.store, self.bridge, self.robot_id, self.boot_id = store, bridge, robot_id, boot_id
         self.base_url = os.environ.get("YLHB_CLOUD_BASE_URL", "").rstrip("/")
         self.read_only = os.getenv("YLHB_CLOUD_READ_ONLY", "false").strip().lower() in TRUE_VALUES
-        self.token = os.environ.get("YLHB_CLOUD_ROBOT_TOKEN", "")
+        self.token = os.environ.get("YLHB_CLOUD_ROBOT_TOKEN", "") if token is None else token
         self.configured = _safe_server_url(self.base_url).startswith("https://") and bool(self.token)
         default_enabled = os.environ.get("YLHB_CLOUD_ENABLED", "false").strip().lower() in TRUE_VALUES
         override = self.store.cloud_state("cloud_enabled_override", "").strip().lower()

@@ -49,6 +49,8 @@ class MappingOperations:
         """)
         if "kind" not in {r["name"] for r in self.db.execute("PRAGMA table_info(session)")}:
             self.db.execute("ALTER TABLE session ADD COLUMN kind TEXT NOT NULL DEFAULT 'MAP_START'")
+        if "binding" not in {r["name"] for r in self.db.execute("PRAGMA table_info(session)")}:
+            self.db.execute("ALTER TABLE session ADD COLUMN binding TEXT")
         interrupted = self.db.execute("SELECT * FROM operations WHERE state IN ('RUNNING','UNCONFIRMED')").fetchall()
         self.db.execute("UPDATE operations SET state='FAILED',reason='INTERRUPTED' WHERE state='RUNNING'")
         for row in interrupted:
@@ -92,7 +94,7 @@ class MappingOperations:
                     navigation = owned["kind"] == "MAP_LOAD"
                     asset = self.navigation_asset() if navigation else None
                     return dict(sessionId=owned["id"], mode="MANAGED_NAVIGATION" if navigation else "MANAGED_MAPPING",
-                                operator=owned["operator"], ready=self.nav_loaded(asset) if navigation else self.ready())
+                                operator=owned["operator"], keepout=json.loads(owned["binding"] or "null"), ready=self.nav_loaded(asset) if navigation else self.ready())
             except (ProcessLookupError, FileNotFoundError):
                 pass
         for launch in launches:
@@ -165,6 +167,8 @@ class MappingOperations:
             state["singleGoalEnabled"] = self.single_goal is not None and not self.patrol_active
             if self.single_goal:
                 state["goalWindow"] = str(time.monotonic_ns())
+            if state.get("keepout"):
+                state["filterReady"] = self.filter_ready(state["keepout"])
             state["navigationMap"] = self.navigation_asset()
             state["lastOperation"] = self.result(row["id"], operator) if row else None
             return state
@@ -202,6 +206,10 @@ class MappingOperations:
             raise OperationError(422, "INVALID_OPERATION")
         fields = {"MAP_STAGE": {"mapAssetId"}, "MAP_LOAD": {"mapAssetId"}, "NAV_STOP": {"sessionId"}, "MAP_START": set(), "MAP_STOP": {"sessionId"}, "MAP_SAVE": {"sessionId", "name"}}
         pose_fields = {"x", "y", "yaw"} if kind in ("SET_INITIAL_POSE", "NAV_GOAL") else set()
+        if kind == "MAP_LOAD" and "deploymentId" in params:
+            if not isinstance(params["deploymentId"], str) or not re.fullmatch(r"deploy_[A-Za-z0-9_]{1,120}", params["deploymentId"]):
+                raise OperationError(422, "INVALID_DEPLOYMENT_ID")
+            fields["MAP_LOAD"].add("deploymentId")
         fields["SET_INITIAL_POSE"] = pose_fields | {"sessionId", "revision"}
         fields["NAV_GOAL"] = fields["SET_INITIAL_POSE"] | {"goalWindow"}
         fields["NAV_CANCEL"] = {"sessionId", "goalId"}
@@ -291,12 +299,22 @@ class MappingOperations:
                 or not 0 <= time.monotonic_ns() - int(window) <= 10_000_000_000):
             raise OperationError(409, "GOAL_REQUEST_EXPIRED")
         self.validate_pose(state, params)
+        if state.get("keepout") and not self.filter_ready(state["keepout"]):
+            raise OperationError(409, "KEEPOUT_NOT_READY")
         live = self.node.live(self.node.map_revision)
         lifecycle = live["navigation"]["lifecycle"]
         if (not self.single_goal.link_ok() or not self.single_goal.client.server_is_ready()
                 or not live["pose"] or not live["scan"] or not live["navigation"]["amclStamp"]
                 or any(lifecycle.get(k) != "active" for k in ("controller_server", "bt_navigator"))):
             raise OperationError(409, "NAV_OR_LINK_UNAVAILABLE")
+
+    def filter_ready(self, binding):
+        from rosorin_keepout import filters_connected
+        if not filters_connected(self.node, binding["topic"]):
+            with self.node.lock:
+                self.node.filter_applied = False
+            return False
+        return self.node.mask_matches(binding)
 
     def start_goal_worker(self, op_id, params, recover=False):
         cancellation = threading.Event()
@@ -318,9 +336,13 @@ class MappingOperations:
             except Exception as exc:
                 update("FAILED", str(exc)[:240])
                 return
+        with self.lock:
+            session = self.db.execute("SELECT binding FROM session WHERE id=?", (params["sessionId"],)).fetchone()
+            binding = json.loads(session["binding"] or "null") if session else None
         try:
             state, reason = self.single_goal.execute(op_id, params, cancellation,
-                                                     lambda value: update("RUNNING", value), recover)
+                                                     lambda value: update("RUNNING", value), recover,
+                                                     (lambda: self.filter_ready(binding)) if binding else None)
             if state in ("SUCCEEDED", "CANCELED", "FAILED") and reason not in ("GOAL_REJECTED", "NAV_OR_LINK_UNAVAILABLE"):
                 update("RUNNING", "WAITING_STOP_OBSERVATION")
                 terminal = time.monotonic()
@@ -370,6 +392,18 @@ class MappingOperations:
                 task = self.uploader.enqueue(prefix.with_suffix(".yaml"), prefix.with_suffix(".pgm"))["task_id"]
                 status = "UPLOADING"
             elif kind in ("MAP_START", "MAP_LOAD"):
+                deployment = None
+                binding = None
+                if kind == "MAP_LOAD" and params.get("deploymentId"):
+                    from ylhb_mobile_bridge.platform_cloud_client import PlatformCloudClient
+                    from ylhb_mobile_bridge.platform_store import DeploymentStore
+                    store = DeploymentStore(Path(os.environ.get("ROSORIN_PATROL_STORE") or self.root / "deployments-cache"))
+                    client = PlatformCloudClient(store, None, os.environ["ROSORIN_DEVICE_ID"], "",
+                                                 token=Path(os.environ["ROSORIN_DEVICE_TOKEN_FILE"]).read_text().strip())
+                    if not client.configured:
+                        raise OperationError(409, "DEVICE_HTTPS_NOT_CONFIGURED")
+                    client.download_deployment(params["deploymentId"])
+                    deployment = store.deployment(params["deploymentId"])
                 with self.lock:
                     if self.status()["mode"] != "IDLE":
                         raise RuntimeError("MODE_IN_USE")
@@ -379,6 +413,15 @@ class MappingOperations:
                         profile = json.loads(Path(os.environ["ROSORIN_BRINGUP_PROFILE"]).read_text())
                         for key in ("MACHINE_TYPE", "LIDAR_TYPE", "DEPTH_CAMERA_TYPE", "HOST", "MASTER"):
                             launch_env[key] = profile[key]
+                    if deployment:
+                        from rosorin_keepout import prepare
+                        profile = json.loads(Path(os.environ["ROSORIN_BRINGUP_PROFILE"]).read_text())
+                        if profile.get("HOST") != "/" or profile.get("MACHINE_TYPE") != "ROSOrin_Mecanum":
+                            raise ValueError("KEEPOUT_PROFILE_UNSUPPORTED")
+                        launch_env.update({k: profile[k] for k in ("MACHINE_TYPE", "HOST", "MASTER")})
+                        command, binding = prepare(folder / "keepout", deployment, self.navigation_asset(True),
+                                                   Path("/home/ubuntu/ros2_ws/src/navigation"), command)
+                        binding["deploymentId"] = params["deploymentId"]
                     started = time.time()
                     with (folder / "slam.log").open("w") as log:
                         child = subprocess.Popen(command,
@@ -388,7 +431,7 @@ class MappingOperations:
                     thread.start()
                     key = process_key(child.pid)
                     self.db.execute("DELETE FROM session")
-                    self.db.execute("INSERT INTO session(id,pid,operator,kind) VALUES(?,?,?,?)", (key, child.pid, operator, kind))
+                    self.db.execute("INSERT INTO session(id,pid,operator,kind,binding) VALUES(?,?,?,?,?)", (key, child.pid, operator, kind, json.dumps(binding)))
                     self.db.commit()
                 for _ in range(100):
                     if child.poll() is not None:

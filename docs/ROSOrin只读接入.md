@@ -62,4 +62,27 @@ python3 scripts/rosorin_stage_deployment.py "$deployment_id" --store "$deploymen
 - 建图管理的「暂存所选版本」操作按地图资产 ID 从设备 HTTPS 接口下载 YAML、PGM，核对两个文件摘要后更新 selected.json；加载导航由单独按钮触发。当前支持 8 位灰度 trinary PGM。
 - systemd 用户单元读取 ~/.config/rosorin/observer.env 和临时运行目录中的同名配置，后者覆盖同名参数。部署时保留已验证的设备令牌、作业令牌、心跳地址、容器共享目录、TLS CA、bringup 配置与单点失联超时；用 systemctl --user daemon-reload 重读已安装的单元。
 - 正式任务需要 ROSORIN_PATROL_ENABLED=true、YLHB_CLOUD_ENABLED=true、ROSORIN_PATROL_STORE 指向持久共享目录，以及平台允许该设备接收命令。启用后，正式客户端接替只读心跳。部署索引、命令、事件、进度与照片补传都使用该目录；单独预下载时也指定相同目录。配置 YLHB_INSPECTION_IMAGE_UPLOAD_ENABLED=true 后才接收带拍照点的路线。未设置照片磁盘余量时保留 128 MiB。
-- 当前支持平台远程启动。启用禁行区或自带日程的路线在 ROSOrin 上会被拒绝。执行前验证导航会话、已加载栅格和冻结路线摘要；同时只能有一个活动导航任务。收到控制或失联时等待当前目标终态和停稳证据。进程重启对账原目标；停车状态未知时保留该作业供处理。
+- 当前支持平台远程启动。带禁行区的路线须先按下节绑定相同部署；自带日程的路线仍会被拒绝。执行前验证导航会话、已加载栅格和冻结路线摘要；同时只能有一个活动导航任务。收到控制或失联时等待当前目标终态和停稳证据。进程重启对账原目标；停车状态未知时保留该作业供处理。
+
+### 按冻结部署加载禁行区
+
+在「路线规划 → 发布部署」中找到已就绪的部署，点「准备导航」进入建图管理，核对机器人、地图和部署。先暂存地图，再点「加载地图并启动导航」。进入页面或暂存文件均不会派发目标。切换路线版本时先退出当前导航会话，再以新部署加载。普通无禁区路线仍可按原方式只加载地图。
+
+车端安装时将 rosorin_keepout.py、rosorin_keepout.launch.py、generate_keepout_mask.py 放入 observer.py 同目录，并同步更新 rosorin_mapping.py、rosorin_patrol.py、rosorin_single_goal.py、rosorin_observer.py 和 Python 包。沿用厂商 Nav2 环境，依赖 nav2_costmap_2d、nav2_map_server、nav2_lifecycle_manager。每次加载在本次 MAP_LOAD 的作业目录生成独立配置，读取厂家主参数和局部 TEB 参数并保留其余插件、底盘尺寸和运动参数。厂商启动脚本结构变化、非麦克纳姆配置或地图原点有旋转时，本适配器会报错。
+
+导航地图就绪后可先定位。带区路线的目标还需确认会话绑定同一部署、同一地图，实际掩膜的格网和摘要匹配，两个 mask 服务均 active，全局、局部 costmap 已订阅会话专属信息与掩膜，并且全局代价图中禁行栅格已出现致命代价。目标执行中丢失过滤器连接或生命周期就绪状态会请求取消当前 UUID。工作台展示绑定部署和过滤器就绪状态。初始化位姿、取消目标和退出导航仍可独立操作。
+
+W09 现场先静态回读配置。在 MentorPi 中加载厂商 ROS 环境后运行以下只读命令，分别记录地图版本、全局和局部过滤器、车体外廓与话题订阅者。
+
+```sh
+ros2 param get /global_costmap/global_costmap filters
+ros2 param get /local_costmap/local_costmap filters
+ros2 param get /global_costmap/global_costmap rosorin_keepout.filter_info_topic
+ros2 param get /local_costmap/local_costmap rosorin_keepout.filter_info_topic
+ros2 lifecycle get /rosorin_mask_server
+ros2 lifecycle get /rosorin_filter_info
+ros2 topic list | grep rosorin_keepout
+ros2 topic echo /local_costmap/published_footprint --once
+```
+
+两个 costmap 必须指向同一会话话题。现场用实际返回的话题做 `ros2 topic info -v`，在 RViz 同时叠加掩膜、两层代价图、footprint 和 /plan；先做已知尺寸和静态边界对照，再由现场人员验证避让与重规划。记录车身外缘到禁区的最小距离。按车体中心规划时，掩膜计入厂商两层 costmap 已配置的外接半径、footprint padding、路线边界余量及半个栅格对角线。配置值仍需与实测车体和安全净距比对。

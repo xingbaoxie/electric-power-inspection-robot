@@ -89,23 +89,23 @@ def stage_write(path, data):
 
 def make_pixels(width, height, resolution, origin, zones, hard_paddings):
     pixels = bytearray(width * height)
-    for py in range(height):
-        y = origin[1] + (height - py - 0.5) * resolution
-        for px in range(width):
-            x = origin[0] + (px + 0.5) * resolution
-            pixel_value = 0
-            for zone in zones:
-                polygon = zone["polygon"]
-                distance = 0.0 if point_in_polygon(x, y, polygon) else distance_to_polygon(
-                    x, y, polygon
-                )
-                hard_padding = hard_paddings[zone["id"]]
-                if distance <= hard_padding:
-                    zone_value = 100
-                else:
-                    zone_value = 0
-                pixel_value = max(pixel_value, zone_value)
-            pixels[py * width + px] = pixel_value
+    for zone in zones:
+        polygon = zone["polygon"]
+        padding = hard_paddings[zone["id"]]
+        xs = [p["x"] for p in polygon]
+        ys = [p["y"] for p in polygon]
+        # Skip cells outside the padded bounding box; PGM stores the top row first.
+        xmin = max(0, math.floor((min(xs) - padding - origin[0]) / resolution))
+        xmax = min(width, math.ceil((max(xs) + padding - origin[0]) / resolution) + 1)
+        ymin = max(0, math.floor((min(ys) - padding - origin[1]) / resolution))
+        ymax = min(height, math.ceil((max(ys) + padding - origin[1]) / resolution) + 1)
+        for row in range(ymin, ymax):
+            y = origin[1] + (row + 0.5) * resolution
+            offset = (height - row - 1) * width
+            for col in range(xmin, xmax):
+                x = origin[0] + (col + 0.5) * resolution
+                if point_in_polygon(x, y, polygon) or distance_to_polygon(x, y, polygon) <= padding:
+                    pixels[offset + col] = 100
     return pixels
 
 
