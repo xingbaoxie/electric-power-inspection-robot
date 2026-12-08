@@ -62,7 +62,12 @@ def main() -> None:
         store.set_command_state("command-2", "ACKED")
         store.set_command_state("command-2", "FAILED", {"error_code": "DOWNLOAD_FAILED"})
         assert store.command("command-2")["state"] == "FAILED"
-        assert store.append_event({"event": "route_started", "command_id": "command-1"})["sequence"] == 1
+        event = {
+            "event": "route_started", "robot_id": "robot-001",
+            "execution_id": command["executionId"], "deployment_id": command["deploymentId"],
+            "request_id": command["requestId"], "command_id": command["commandId"],
+        }
+        assert store.append_event(event)["sequence"] == 1
         assert store.pending_event_count(0) == 1
         store.set_cloud_state("last_uploaded_sequence", "0")
         assert store.cloud_state("last_uploaded_sequence") == "0"
@@ -84,7 +89,7 @@ def main() -> None:
         downloader.set_enabled(True)
         assets = {"manifest": manifest, "route": route, "yaml": yaml_bytes, "pgm": pgm}
         downloader._request = lambda _method, path, binary=False, body=None: assets[path.rsplit("/", 1)[-1]]
-        downloaded = downloader._download_deployment("deploy-2")
+        downloaded = downloader.download_deployment("deploy-2")
         assert Path(downloaded["mapYamlPath"]).name == "site_map.yaml"
         uploaded = []
         downloader._request = lambda _method, _path, body=None, binary=False: uploaded.append(body) or {"acceptedThroughSequence": 0}

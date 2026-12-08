@@ -44,3 +44,13 @@ GET /live 返回 map 坐标系的栅格、TF 位姿、激光点与单路健康�
 适配器默认关闭单点派发。配置 ROSORIN_SINGLE_GOAL_LINK_TIMEOUT_SEC 表示启用该功能并指定平台心跳成功响应最长间隔（秒）。平台 Bridge 心跳成功会更新时间，单独关闭浏览器不会触发链路失联。超过时限后车端按原 UUID 请求取消，直至 Nav2 返回目标终态。软件使用终态后至少 0.5 秒连续新鲜低速里程样本辅助判断静止，五秒内无法观察则上报停车待确认。ROS 进程重新启动时尝试按原 UUID 取消及查询遗留作业，未知结果需要现场核对。控制程序完全停机期间仍依赖底盘独立的失效停车机制。
 
 此次现场配置的底盘直接订阅 /cmd_vel、/controller/cmd_vel 和 /app/cmd_vel。当前单人现场试走由一名操作员使用网页，手柄及厂商应用不同时操作。多入口统一仲裁和手柄优先接管列入后续改造，独立记录无速度输入、平台掉线及车端进程退出时的车辆响应。试车时记录目标、Nav2 终态、速度、里程及现场实际停车。在部署运行目录中，rosorin_single_goal.py 与 rosorin_mapping.py 应放在同一目录。
+
+### 单独接收已发布的路线包
+
+在已安装 ylhb_mobile_bridge 的 Python 环境运行下列命令。设置 YLHB_CLOUD_BASE_URL 为设备侧 HTTPS Bridge 地址，YLHB_CLOUD_CA_FILE 为签发其证书的 CA 文件，ROSORIN_DEVICE_ID 为设备标识。凭据通过 ROSORIN_DEVICE_TOKEN_FILE 或 YLHB_CLOUD_ROBOT_TOKEN 提供。
+
+```sh
+python3 scripts/rosorin_stage_deployment.py "$deployment_id" --store "$deployment_store"
+```
+
+命令复用设备下载与安装逻辑，将冻结的路线、地图 YAML、PGM 和清单写入指定目录。重复接收相同部署会返回 idempotent=true。该入口只接收文件，导航执行需另行发起。

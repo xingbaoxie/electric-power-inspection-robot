@@ -322,6 +322,9 @@ class PlatformCloudClient:
         )
         return {"ready": ready, "error": error}
 
+    def download_deployment(self, deployment_id: str) -> Dict[str, Any]:
+        return self._download_deployment(deployment_id)
+
     def _download_deployment(self, deployment_id: str) -> Dict[str, Any]:
         manifest = self._request("GET", f"/robot-api/v1/deployments/{deployment_id}/manifest")
         if manifest.get("robotId") != self.robot_id or manifest.get("deploymentId", deployment_id) != deployment_id:
