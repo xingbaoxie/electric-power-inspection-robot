@@ -1,0 +1,68 @@
+--- a/costmap_converter/costmap_converter/include/costmap_converter/costmap_converter_interface.h
++++ b/costmap_converter/costmap_converter/include/costmap_converter/costmap_converter_interface.h
+@@ -40,6 +40,7 @@
+ #define COSTMAP_CONVERTER_INTERFACE_H_
+ 
+ //#include <costmap_2d/costmap_2d_ros.h>
++#include <chrono>
+ #include <mutex>
+ #include <memory>
+ 
+@@ -180,18 +181,9 @@
+      */
+     void startWorker(rclcpp::Rate::SharedPtr rate, nav2_costmap_2d::Costmap2D* costmap, bool spin_thread = false)
+     {
++      stopWorker();
+       setCostmap2D(costmap);
+-      
+-      if (spin_thread_)
+-      {
+-        {
+-          std::lock_guard<std::mutex> terminate_lock(terminate_mutex_);
+-          need_to_terminate_ = true;
+-        }
+-        spin_thread_->join();
+-        delete spin_thread_;
+-      }
+-      
++
+       if (spin_thread)
+       {
+         RCLCPP_DEBUG(nh_->get_logger(), "costmap_converter", "Spinning up a thread for the CostmapToPolygons plugin");
+@@ -225,6 +217,7 @@
+         }
+         spin_thread_->join();
+         delete spin_thread_;
++        spin_thread_ = nullptr;
+       }
+     }
+ 
+@@ -242,14 +235,16 @@
+      */
+     void spinThread()
+     {
++      rclcpp::executors::SingleThreadedExecutor executor;
++      executor.add_node(nh_);
+       while (rclcpp::ok())
+       {
+         {
+           std::lock_guard<std::mutex> terminate_lock(terminate_mutex_);
+           if (need_to_terminate_)
+             break;
+-          rclcpp::spin_some(nh_);
+         }
++        executor.spin_once(std::chrono::milliseconds(50));
+       }
+     }
+     
+--- a/teb_local_planner/teb_local_planner/src/teb_local_planner_ros.cpp
++++ b/teb_local_planner/teb_local_planner/src/teb_local_planner_ros.cpp
+@@ -1111,7 +1111,7 @@
+ }
+ void TebLocalPlannerROS::cleanup() {
+   visualization_->on_cleanup();
+-  costmap_converter_->stopWorker();
++  if (costmap_converter_) costmap_converter_->stopWorker();
+   
+   return;
+ }
