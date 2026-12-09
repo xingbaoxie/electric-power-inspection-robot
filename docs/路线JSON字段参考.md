@@ -26,6 +26,9 @@
 | `targets[].aliases` | 字符串数组，默认 `[]` | 工具只读、导出保留 | Agent/业务别名 | 透传 |
 | `targets[].area_id` | 字符串或 `null` | 工具只读、导出保留 | 区域关联 | 透传 |
 | `targets[].inspection_items` | 字符串数组，默认 `[]` | 工具只读、导出保留 | 检查项元数据 | 透传 |
+| `targets[].capture_photo` | 布尔，默认 `false` | Web 巡检点动作配置 | 正式巡检到点停稳后采图并写入上传队列 | 执行 |
+| `targets[].detection_template_id` | 可选模板 ID | Web 识别动作 | 平台发布时解析模板 | 平台 |
+| `targets[].detection_snapshot` | 发布时冻结的模板名称及启用检测项 | 平台发布生成 | 图片回传后供平台检测与告警使用 | 平台 |
 | `targets[].task_duration_sec` | 非负数，默认 `0`，s | 可编辑 | 到点任务等待 | 执行 |
 | `targets[].safety` | 对象 | 工具重新计算 | 当前点位安全结果 | 执行（结果） |
 | `routes[].id` / `name` | 非空字符串；id 唯一 | 单路线可编辑 | 路线选择/显示 | 执行 |
@@ -45,7 +48,7 @@
 | `keepout_zones[].mask_padding_m` | v3 默认 `map.resolution`；非负且不大于 resolution，m | 可编辑 | polygon 二值墙边界补偿；正式为 `0.025` | 执行 |
 | `schedules[]` | 数组，默认 `[]` | 仅空数组可加载 | schedule 配置 | 执行（interval） |
 | `schedules[].mode` | 仅 `interval` | 不可编辑 | `daily` **拒绝**：`daily schedule is not implemented; use interval or remove this schedule` | 拒绝 daily |
-| `schedules[].id/route_id/enabled/period_sec` | id/route 必填；enabled 布尔；interval 的 period 为正秒数 | 工具不可编辑 | interval 定时巡逻 | 执行 |
+| `schedules[].id/route_id/enabled/period_sec` | id/route 必填；enabled 布尔；interval 的 period 为正秒数 | 工具不可编辑 | 原车端 interval 定时巡逻；ROSOrin 正式受管巡检拒绝非空 schedules | 依执行器 |
 | `safety` | 对象 | 工具重新计算 | 全路线安全结果 | 执行（结果） |
 | `site` | 对象 | 工具只读、导出保留 | 站点业务元数据 | 透传 |
 | `areas[]` | 对象数组；id 唯一，name 非空 | 工具只读、导出保留 | 区域业务元数据 | 透传 |

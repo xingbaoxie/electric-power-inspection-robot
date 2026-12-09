@@ -5,10 +5,10 @@
 | 项目 | 值 |
 | --- | --- |
 | 线上 `protocolVersion` | `1.0` |
-| 文档修订号 | `1.1.0` |
-| 适用提交 | Robot `79df249` 及以后；Platform Bridge `c5b16e7` 及以后 |
-| 更新时间 | 2026-07-17 |
-| 稳定性等级 | RC：源码闭环已实现，待服务器部署与实机验收 |
+| 文档修订号 | `1.3.0` |
+| 适用范围 | 当前平台与车端源码；旧版设备的可选字段与能力按协议兼容 |
+| 更新时间 | 2026-12-09 |
+| 验收依据 | 以部署版本和对应 Runbook 结果为准 |
 | 责任人 | 平台后端、Robot Bridge 与 Jetson 机器人端共同维护 |
 | 单一事实来源 | 平台仓库 `docs/protocol/robot-platform-v1.md`；机器人仓库同路径为字节一致副本 |
 
@@ -46,6 +46,8 @@ flowchart LR
 | `bootId` | Jetson 进程启动时 | 一次 mobile bridge 进程生命周期 | 心跳/事件 | 否 | 重启后必须更换 |
 | `sequence` | Jetson SQLite | robot 全局事件流 | Jetson 与 Bridge | 事件去重/顺序键 | 同一 robot 永不复用 |
 | `leaseToken` | Robot Bridge | 一次命令租约 | Bridge；随 heartbeat 下发 | ACK 租约校验键 | 过期后不可复用 |
+
+任务在 `START_FAILED` 后由用户重新启动时，Spring 必须创建新的 `executionId`；旧执行保持终态并保留审计。网络不确定性下重投同一次启动请求时复用原 `requestId` 和 `executionId`，不得为同一 `executionId` 创建第二条 `START` 命令。
 
 ## 4. 鉴权与凭据
 
@@ -91,13 +93,21 @@ flowchart LR
 | `bootId` | string | 是 | 本次进程启动身份 |
 | `softwareVersion` | string | 是 | Jetson 软件版本 |
 | `state` | string | 是 | `idle/starting/running/paused/manual_takeover/returning_home/waiting_loop/succeeded/failed/canceled` |
-| `activeExecutionId` | string/null | 否 | 当前 execution |
+| `executionId` | string/null | 否 | 当前 execution；GPS 与巡逻上下文统一使用该字段 |
+| `activeExecutionId` | string/null | 否 | 旧客户端兼容字段；新客户端应发送 `executionId` |
 | `activeDeploymentId` | string/null | 否 | 当前 deployment |
 | `lastReceivedCommandId` | string/null | 否 | 最近持久化命令 |
 | `latestLocalEventSequence` | integer | 是 | Jetson 本地最新事件序号 |
 | `mapPose` | object/null | 否 | map 坐标位姿 |
 | `odomPose` | object/null | 否 | odom 坐标位姿 |
+| `patrol` | object/null | 否 | 当前路线、目标、巡逻阶段和轮次快照 |
+| `gnssFix` | object/null | 否 | WGS84 GPS/RTK 快照；异常 GPS 不得阻断 heartbeat |
 | `health` | object | 是 | 传感器 age、Nav2、系统模式和最后错误 |
+| `capabilities` | object | 否 | 静态软件能力；缺失时本地确认按不支持处理，远程启动保持兼容 |
+
+`capabilities.localConfirmStart` 是随设备软件发布的静态声明，不能作为管理员审批开关；
+`capabilities.localConfirmProtocolVersion` 当前平台精确支持 `"1"`。`health.localConfirmStartReady`
+和 `health.localConfirmStartError` 表示当前运行时是否可接收本地确认任务，不改变静态能力。
 
 请求示例：
 
@@ -108,13 +118,20 @@ flowchart LR
   "bootId": "robot-001",
   "softwareVersion": "79df249",
   "state": "idle",
-  "activeExecutionId": null,
+  "executionId": null,
   "activeDeploymentId": null,
   "lastReceivedCommandId": null,
   "latestLocalEventSequence": 0,
+  "capabilities": {
+    "remoteImmediateStart": true,
+    "localConfirmStart": true,
+    "localConfirmProtocolVersion": "1"
+  },
   "mapPose": null,
   "odomPose": {"frame": "odom", "x": 0.0, "y": 0.0, "yaw": 0.0},
-  "health": {"odomAgeSec": 0.1, "scanAgeSec": 0.1, "imuAgeSec": 0.1, "nav2": "not_running", "systemMode": "ready", "lastError": ""}
+  "patrol": null,
+  "gnssFix": null,
+  "health": {"odomAgeSec": 0.1, "scanAgeSec": 0.1, "imuAgeSec": 0.1, "nav2": "not_running", "systemMode": "ready", "lastError": "", "localConfirmStartReady": true, "localConfirmStartError": null}
 }
 ```
 
@@ -267,7 +284,7 @@ Spring 只接受 `image/resolution/origin/negate/occupied_thresh/free_thresh/mod
 }
 ```
 
-首次成功返回 `201`，相同设备、相同幂等键和相同内容身份返回 `200` 与原 `mapAssetId`。`400/413`、`401/403`、同键不同内容的 `409` 为最终失败；处理中或暂时不可用返回 `503`，与 `429`、网络错误一样使用原幂等键指数退避。上传成功只进入 `PENDING_REVIEW`，不会自动改变路线、修订或部署。人工驳回不改变该次上传已经成功的事实；机器人发起新的上传意图时必须生成新幂等键。
+首次成功返回 `201`，相同设备、相同幂等键和相同内容身份返回 `200` 与原 `mapAssetId`。若原资产仍为 `PENDING_REVIEW` 但 YAML/PGM 缺失，同一请求可使用原幂等键修复文件并保留资产 ID；`REJECTED`、`AVAILABLE` 或内容不同的资产不可覆盖。`400/413`、`401/403`、同键不同内容的 `409` 为最终失败；处理中或暂时不可用返回 `503`，与 `429`、网络错误一样使用原幂等键指数退避。上传成功只进入 `PENDING_REVIEW`，不会自动改变路线、修订或部署。人工驳回不改变该次上传已经成功的事实；机器人发起新的上传意图时必须生成新幂等键。
 
 ### 6.5 `GET /robot-api/v1/deployments/{deploymentId}/manifest`
 
@@ -349,6 +366,12 @@ P5
 
 HTTP：`200`、`401`、`404`。必须对完整字节计算 SHA-256 并等于 `mapImageSha256`；失败不得安装。
 
+### 6.9 `POST /robot-api/v1/inspection-images`
+
+设备以令牌鉴权建立 multipart 请求。字段为 `image`、`executionId`、`taskId`、`checkpointId`、`capturedAt` 和 `imageSha256`，并提供持久化的 `Idempotency-Key`。正式路线上传还带 `cycle` 和 `targetIndex`，分别从 1 和 0 开始。兼容请求可同时省略两字段，提供时须成对出现。平台校验目标点序与修订、任务、设备的关联。
+
+已接收原图的首次请求返回 `201` 与 `imageId`。同一幂等键下，内容及关联一致的重传返回 `200` 与原图片 ID；冲突返回 `409`。图片上传与事件上报独立，可按任意先后到达。
+
 ## 7. 管理 API
 
 所有管理请求都使用 `Authorization: Bearer token-placeholder`，只允许 Spring Boot 或 SSH tunnel 中的运维调用。生产 Nginx 不公开 `/bridge/`。成功响应为原始 JSON。
@@ -376,6 +399,12 @@ HTTP：`200`、`401`。可重试；仅证明进程和配置加载，不证明 ro
   "activeDeploymentId": "deployment-demo",
   "protocolVersion": "1.0",
   "softwareVersion": "79df249",
+  "capabilities": {
+    "remoteImmediateStart": true,
+    "localConfirmStart": true,
+    "localConfirmProtocolVersion": "1"
+  },
+  "capabilityReportedAt": "2026-07-13T00:00:00+00:00",
   "health": {}
 }
 ```
@@ -407,7 +436,7 @@ HTTP：`200`、`400 INVALID_REQUEST/ROUTE_HASH_MISMATCH/MAP_HASH_MISMATCH/INVALI
 
 ### 7.4 `POST /bridge/v1/executions/{executionId}/start`
 
-请求字段：`robotId`、`deploymentId`、`executorRouteId`、`requestId` 必填；`taskId`、`profile` 可选。
+请求字段：`robotId`、`deploymentId`、`executorRouteId`、`requestId` 必填；`taskId`、`profile`、`startMode` 可选。`startMode` 为 `REMOTE_IMMEDIATE` 或 `LOCAL_CONFIRM`，省略时按 `REMOTE_IMMEDIATE` 处理。
 
 ```json
 {
@@ -416,6 +445,7 @@ HTTP：`200`、`400 INVALID_REQUEST/ROUTE_HASH_MISMATCH/MAP_HASH_MISMATCH/INVALI
   "executorRouteId": "deployment-demo",
   "requestId": "request-demo",
   "taskId": "execution-demo",
+  "startMode": "LOCAL_CONFIRM",
   "profile": "inspection"
 }
 ```
@@ -518,7 +548,11 @@ stateDiagram-v2
     [*] --> CREATED
     CREATED --> STARTING: Spring 接受 START
     START_FAILED --> STARTING: 用户重试 START
+    STARTING --> WAITING_LOCAL_CONFIRM: start_waiting_local_confirmation
     STARTING --> RUNNING: route_started
+    WAITING_LOCAL_CONFIRM --> RUNNING: route_started
+    WAITING_LOCAL_CONFIRM --> CANCELLING: CANCEL 入队
+    WAITING_LOCAL_CONFIRM --> FAILED: 失败或本地确认超时
     RUNNING --> PAUSING: PAUSE 入队
     PAUSING --> PAUSED: route_paused
     PAUSED --> RESUMING: RESUME 入队
@@ -539,7 +573,7 @@ stateDiagram-v2
     RECOVERING --> RUNNING: 恢复原状态
 ```
 
-Spring 平台状态包括 `CREATED/STARTING/RUNNING/PAUSING/PAUSED/RESUMING/CANCELLING/TAKEOVER_PENDING/MANUAL_TAKEOVER/COMPLETED/START_FAILED/FAILED/CANCELLED/DISCONNECTED/RECOVERING`。Bridge 内部 `DISPATCHING` 对应 Spring 的 `STARTING` 或控制等待态。`COMPLETED/FAILED/CANCELLED` 为吸收终态，不允许回到 RUNNING；`START_FAILED` 只允许由用户显式重试 START。
+Spring 平台状态包括 `CREATED/STARTING/WAITING_LOCAL_CONFIRM/RUNNING/PAUSING/PAUSED/RESUMING/CANCELLING/TAKEOVER_PENDING/MANUAL_TAKEOVER/COMPLETED/START_FAILED/FAILED/CANCELLED/DISCONNECTED/RECOVERING`。Bridge 内部 `DISPATCHING` 对应 Spring 的 `STARTING` 或控制等待态。`WAITING_LOCAL_CONFIRM` 表示机器人已完成部署校验但尚未由触摸屏确认；该状态是活动、非运行状态。`COMPLETED/FAILED/CANCELLED` 为吸收终态，不允许回到 RUNNING；`START_FAILED` 只允许由用户显式重试 START。
 
 ## 10. 事件与 sequence
 
@@ -550,6 +584,9 @@ Spring 平台状态包括 `CREATED/STARTING/RUNNING/PAUSING/PAUSED/RESUMING/CANC
 - 事件必须同时属于鉴权 robot、execution、deployment 和 command；不一致返回 ownership/mismatch 错误。
 - 终态保护优先于旧事件；晚到 `route_started` 不能把 COMPLETED 改回 RUNNING。
 - 控制结果事件必须绑定对应控制 command；路线进度事件与 `route_finished/route_failed` 继续绑定 START command。
+- `start_waiting_local_confirmation` 只把 `LOCAL_CONFIRM` 执行推进到 `WAITING_LOCAL_CONFIRM`；可选的 `local_start_confirmed` 仅用于审计。两种启动模式都只有 `route_started` 能进入 `RUNNING`。
+
+ROSOrin 的点位事件在 `payload` 带巡检圈次 `cycle`、点序 `target_index`。拍摄已进入车端上传队列时，`target_task_finished` 带 `capture_task_id`；平台在图片未到时可据此显示「已拍待传」。采集失败由 `route_interrupted` 的 `capture_failed` 和原因字段记录。对应图片的圈次和点序随上传表单提供。
 
 ## 11. Deployment 合同
 
@@ -560,6 +597,8 @@ Spring 平台状态包括 `CREATED/STARTING/RUNNING/PAUSING/PAUSED/RESUMING/CANC
 - deployment 不可变：同一 deploymentId 相同身份与完整内容可幂等返回；不同内容或不完整缓存返回 `409 DEPLOYMENT_CONFLICT`。
 - Jetson 校验顺序：manifest 身份 → 下载 route/YAML/PGM → 大小限制 → 路线 JSON 与 schema → route 两类哈希 → PGM 哈希 → YAML image 文件名 → route-map 绑定 → staging 原子安装。
 
+发起部署使 Bridge 缓存进入 `READY_FOR_ROBOT`。当前任务启动时，车端按部署 ID 查找本地包，缺少时下载并校验。部署包按 ID 保存，当前导航地图由独立的地图加载操作管理。
+
 ## 12. 错误码
 
 | 错误码 | 建议 HTTP | 含义/处理 |
@@ -569,6 +608,13 @@ Spring 平台状态包括 `CREATED/STARTING/RUNNING/PAUSING/PAUSED/RESUMING/CANC
 | `ROBOT_NOT_FOUND` | 404/409 | robot 未配置或未先 heartbeat |
 | `ROBOT_BUSY` | 409 | 机器人已有活动执行 |
 | `ROBOT_OFFLINE` | 409/503 | 超过离线阈值；等待 heartbeat |
+| `ROBOT_START_MODE_UNSUPPORTED` | 409 | 机器人未声明支持所选启动模式 |
+| `LOCAL_CONFIRM_POLICY_DISABLED` | 409 | 设备支持但管理员尚未审批启用本地确认 |
+| `LOCAL_CONFIRM_PROTOCOL_INCOMPATIBLE` | 409 | 设备上报的本地确认协议版本不在平台支持集合 |
+| `LOCAL_CONFIRM_NOT_READY` | 409 | 静态能力有效，但机器人当前 readiness 不满足 |
+| `START_COMMAND_TIMEOUT` | 业务错误 | 启动命令在配置期限内未被通信链路接受 |
+| `LOCAL_CONFIRM_TIMEOUT` | 业务错误 | 等待机器人本地确认超过配置期限 |
+| `ROUTE_START_TIMEOUT` | 业务错误 | 启动命令已入队但未在配置期限内收到 `route_started` |
 | `PLATFORM_UNREACHABLE` | 503 | Bridge 无法读取 Spring；可退避重试 |
 | `DEPLOYMENT_NOT_FOUND` | 404 | deployment 未同步或不属于 robot |
 | `DEPLOYMENT_CONFLICT` | 409 | 同 ID 内容/身份不同或缓存不完整 |
@@ -614,11 +660,12 @@ Spring 平台状态包括 `CREATED/STARTING/RUNNING/PAUSING/PAUSED/RESUMING/CANC
 | --- | --- | --- |
 | `POST /api/v1/tasks` | `name`、`robotId`、`routeRevisionId` 必填；可选 `routeId` 必须与 revision 所属路线一致 | 同事务创建 Task 与不可变 `TaskExecution`，初始 `CREATED`，响应含 `executionId` |
 | `GET /api/v1/tasks/{taskId}/start-eligibility` | 校验 robot CONNECTED、部署 READY、身份/哈希/active route 一致、无冲突活动 execution | `eligible=true` 才可请求启动 |
-| `POST /api/v1/tasks/{taskId}/start` | 必须带 `Idempotency-Key` | HTTP `202`，Spring 已接受启动意图并等待 worker 向 Bridge 入队 |
+| `PATCH /api/v1/robots/{robotId}/local-confirm-start-policy` | 仅 `robot:manage`；启用前需首次有效 heartbeat、设备声明与协议兼容；禁用始终允许 | 保存管理员审批并记录操作人、时间与前后值 |
+| `POST /api/v1/tasks/{taskId}/start` | 必须带 `Idempotency-Key`；请求体可带 `startMode`，省略默认 `REMOTE_IMMEDIATE` | HTTP `202`，Spring 已接受启动意图并等待 worker 向 Bridge 入队 |
 | `POST /api/v1/tasks/{taskId}/pause` | execution 为 `RUNNING` | HTTP `202`，进入 `PAUSING` |
 | `POST /api/v1/tasks/{taskId}/resume` | execution 为 `PAUSED` | HTTP `202`，进入 `RESUMING` |
 | `POST /api/v1/tasks/{taskId}/takeover` | execution 为 `RUNNING`，带接管原因 | HTTP `202`，进入 `TAKEOVER_PENDING` |
-| `POST /api/v1/tasks/{taskId}/cancel` | execution 为 `RUNNING` 或 `PAUSED` | HTTP `202`，进入 `CANCELLING` |
+| `POST /api/v1/tasks/{taskId}/cancel` | execution 为 `STARTING`、`WAITING_LOCAL_CONFIRM`、`RUNNING` 或 `PAUSED` | HTTP `202`，进入 `CANCELLING` |
 
 旧式 `/dispatch` 仅保留给 simulation/legacy 任务，不用于绑定 `routeRevisionId` 的 Bridge 任务。所有 `202` 都只表示请求已接受或命令已入队；只有 Jetson ACK、ROS publish 和对应真实事件逐级出现后，才能确认后续阶段。
 

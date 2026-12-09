@@ -1,103 +1,9 @@
-<div align="center">
-
-<img src="记录照片/机器人卡通形象LOGO.png" width="230" alt="智能巡检平台车端 Logo">
-
-<sub><b>SMART INSPECTION PLATFORM · ROBOT</b></sub>
-
 # 智能巡检平台 · 车端
 
-### 自主巡逻 · 视觉感知 · 三维建模 · AI 任务 · 云端协同
+本仓库包含 ROS 2 驱动、建图与导航、路线执行、图像采集、QML 本体控制台和平台连接。
 
-智能巡检平台的 ROS 2 车端工作空间，将硬件驱动、SLAM/Nav2、路线巡逻、ZED 3D、TensorRT、AI Agent、本体 QML 操控台与 Mobile Bridge 连接成一套可部署、可调试、可扩展的机器人系统。
-
-<p>
-  <img alt="ROS 2 Humble" src="https://img.shields.io/badge/ROS%202-Humble-2764A5?logo=ros&logoColor=white">
-  <img alt="Ubuntu 22.04" src="https://img.shields.io/badge/Ubuntu-22.04-E95420?logo=ubuntu&logoColor=white">
-  <img alt="Jetson Orin Nano" src="https://img.shields.io/badge/Jetson-Orin%20Nano%20Super-76B900?logo=nvidia&logoColor=white">
-  <img alt="Navigation2" src="https://img.shields.io/badge/Navigation-Nav2-3182CE">
-  <img alt="ZED 2i" src="https://img.shields.io/badge/3D-ZED%202i-19A7CE">
-  <img alt="TensorRT" src="https://img.shields.io/badge/Inference-TensorRT-76B900?logo=nvidia&logoColor=white">
-  <img alt="QML" src="https://img.shields.io/badge/Console-Qt%20QML-41CD52?logo=qt&logoColor=white">
-  <img alt="CANopen" src="https://img.shields.io/badge/Drive-CANopen-0F766E">
-</p>
-
-[项目亮点](#项目亮点) · [系统架构](#系统架构) · [3D 建模与平台上传](#3d-建模与平台上传) · [快速开始](#快速开始) · [开发者导航](#开发者导航) · [完整中文手册](src/智能巡检平台车端使用与调试手册.md)
-
-</div>
-
----
-
-## 项目亮点
-
-<table>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>🧭 自主巡检闭环</h3>
-      <p>SLAM Toolbox 建图、AMCL 定位、Nav2 导航、本地路线巡逻、暂停/继续/取消、循环与返航。</p>
-    </td>
-    <td width="33%" valign="top">
-      <h3>👁️ 视觉与空间感知</h3>
-      <p>ZED 2i 图像和深度、YOLO/TensorRT 推理、目标深度定位、SVO 采集与 PLY 点云重建。</p>
-    </td>
-    <td width="33%" valign="top">
-      <h3>☁️ 三维资产可靠上传</h3>
-      <p>重建完成自动触发，也可从 QML 手动上传；SQLite、不可变快照、SHA-256、幂等键和弱网重试保证任务可恢复。</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>🤖 受控 AI Agent</h3>
-      <p>AgentSpec、ToolPack、schema 与 policy 双层约束。大模型只做任务级决策，不直接开放底盘速度或 Nav2 goal。</p>
-    </td>
-    <td width="33%" valign="top">
-      <h3>🖥️ 本体友好蓝操控台</h3>
-      <p>QML 集成状态、巡逻、控制、建图、3D、语音与平台连接页面，统一触控尺寸、状态颜色和信息层级。</p>
-    </td>
-    <td width="33%" valign="top">
-      <h3>📡 本地与云端协同</h3>
-      <p>Mobile Bridge 提供 HTTP/WebSocket 与公网 heartbeat，回传系统健康、地图位姿和 GNSS/RTK 新鲜度信息。</p>
-    </td>
-  </tr>
-</table>
-
-### 已贯通的工程链路
-
-```text
-硬件接入 → TF / 里程计 / 传感器 → SLAM / AMCL / Nav2 → 路线巡逻
-                                      ↓
-ZED 图像 / 深度 → TensorRT 感知 → 检查任务 → 事件与状态回传
-                                      ↓
-SVO 现场采集 → 离线 PLY 重建 → 本地快照 → HTTPS 上传 → 平台资产 ID
-```
-
-## 实机展示
-
-<p align="center">
-  <img src="记录照片/MVIMG_20260708_160027..jpg" width="94%" alt="巡检机器人实机整机展示">
-</p>
-
-<p align="center">
-  <sub>Jetson Orin Nano Super · ZLAC8015D · PEAK PCAN-USB · RPLidar · HiPNUC IMU · WTRTK980 RTK · ZED 2i</sub>
-</p>
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="记录照片/MVIMG_20260708_160033..jpg" width="100%" alt="巡检机器人侧视实机">
-    </td>
-    <td width="50%" align="center">
-      <img src="记录照片/MVIMG_20260708_160040..jpg" width="100%" alt="巡检机器人正视实机">
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="记录照片/底盘.png" width="100%" alt="机器人移动底盘结构">
-    </td>
-    <td width="50%" align="center">
-      <img src="记录照片/D59D5CF0BDD4633978F520A59D475B4B.png" width="100%" alt="机器人 CAD 结构展示">
-    </td>
-  </tr>
-</table>
+- **ROSOrin / MentorPi 现场接入**从 [ROSOrin 接入与受管巡检](docs/ROSOrin只读接入.md) 开始，按只读遥测、受管建图和正式任务逐步核对。
+- **原车端工作空间**的安装和包结构见下文，现场操作见 [车端调试手册](src/智能巡检平台车端使用与调试手册.md)。
 
 ## 系统架构
 
@@ -242,7 +148,7 @@ YLHB_SCENE_UPLOAD_ALLOWED_ROOT
 | `scripts` | Jetson 安装、构建、启动、CAN、PCAN 和实机诊断入口 |
 | `maps` / `runs` | 二维地图与路线；三维采集、重建和运行产物 |
 
-## 快速开始
+## 原车端工作空间
 
 运行环境：Ubuntu 22.04、ROS 2 Humble、Jetson Orin Nano Super。
 
@@ -365,17 +271,8 @@ colcon test-result --verbose
 |---|---|
 | 现场操作 | [智能巡检平台车端使用与调试手册](src/智能巡检平台车端使用与调试手册.md) · [本体 QML 操控台](docs/本体QML操控台.md) |
 | 三维与 AI | [三维建图工作流程](docs/三维建图工作流程.md) · [AI Agent 工程日志](docs/AI智能体工程日志.md) |
+| ROSOrin 现场接入 | [遥测、建图和受管巡检](docs/ROSOrin只读接入.md) |
 | 平台连接 | [Robot Platform Protocol v1](docs/protocol/robot-platform-v1.md) · [云平台连接运维](docs/云平台连接运维.md) · [移动端桥接调试接口](docs/移动端桥接调试接口.md) |
 | 路线与安全 | [路线 JSON 字段参考](docs/路线JSON字段参考.md) · [二值 Keepout 操作](docs/二值禁行区安全地图操作.md) |
 | 系统架构 | [架构图与通信矩阵](docs/architecture/README.md) |
 | 硬件资料 | [官方通信协议](官方通信协议/) · [CAD 机械模型](CAD/Retail-Cart-3D-Model/) |
-
----
-
-<div align="center">
-
-**让感知、导航、巡检与三维资产真正运行在同一台机器人上。**
-
-<sub>本仓库用于机器人研发、联调与实验验证。实机运行必须遵守现场安全边界。</sub>
-
-</div>
