@@ -1,1 +1,1 @@
-"""YLHB mobile bridge package."""
+"""ROSOrin map, deployment, and inspection upload support."""

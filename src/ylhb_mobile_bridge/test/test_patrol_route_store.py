@@ -78,7 +78,7 @@ def test_valid_v2_example_passes_and_expands_route():
 def test_valid_v3_optional_business_fields_are_preserved():
     data = valid_v3_route_data()
     data["site"] = {"id": "site_1", "name": "实训站"}
-    data["areas"] = [{"id": "area_1", "name": "主变区"}]
+    data["areas"] = [{"id": "area_1", "name": "核心设备区"}]
     data["targets"][0]["aliases"] = ["巡检点一"]
     data["targets"][0]["area_id"] = "area_1"
     data["targets"][0]["inspection_items"] = ["设备外观"]
@@ -204,12 +204,26 @@ def test_v3_route_safety_keeps_start_safe_and_marks_nearby_target(tmp_path):
                                           [(0, -0.03), (0.04, -0.03), (0.04, 0.03), (0, 0.03)]]}]
     path = tmp_path / "near-zone.json"
     path.write_text(json.dumps(route))
+    nav2_params = tmp_path / "nav2-test.yaml"
+    nav2_params.write_text(
+        """global_costmap:
+  global_costmap:
+    ros__parameters:
+      footprint: "[[0.1865, 0.0], [0.0, 0.17], [-0.22, 0.16], [-0.22, -0.16], [0.0, -0.17]]"
+      footprint_padding: 0.01
+controller_server:
+  ros__parameters:
+    goal_checker:
+      xy_goal_tolerance: 0.08
+""",
+        encoding="utf-8",
+    )
     result = subprocess.run(
         [
             sys.executable, "scripts/validate_route_safety.py",
             "--map", "maps/my_map.yaml",
             "--route", str(path), "--report",
-            "--nav2-params", "src/ylhb_base/config/nav2_params.yaml",
+            "--nav2-params", str(nav2_params),
             "--warn-distance", "0.20",
         ],
         cwd=root,

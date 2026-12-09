@@ -2,7 +2,7 @@
 
 ## 只读遥测
 
-在 MentorPi 容器内以厂商驱动所用的 ubuntu 用户运行 scripts/rosorin_observer.py。先加载 /home/ubuntu/ros2_ws/install/setup.bash。容器需能导入 rclpy、cv_bridge 和 cv2。节点订阅里程计、雷达、IMU、Aurora RGB 和电池毫伏，不启动驱动，也不发布控制指令。
+在 MentorPi 容器内以厂商驱动所用的 ubuntu 用户运行 `scripts/rosorin_observer.py`。先加载 `/home/ubuntu/ros2_ws/install/setup.bash`。容器需能导入 rclpy、cv_bridge 和 cv2。只读模式订阅里程计、雷达、IMU、Aurora RGB 和电池毫伏，建图、导航和设备驱动由现场 ROS 工作空间提供。
 
 | 环境变量 | 配置 |
 | --- | --- |
@@ -63,7 +63,7 @@ python3 scripts/rosorin_stage_deployment.py "$deployment_id" --store "$deploymen
 
 ### 正式任务适配器与地图准备
 
-将 rosorin_patrol.py、rosorin_stage_map.py、rosorin_single_goal.py 和 rosorin_mapping.py 与容器内的 observer.py 放在同一目录，同时更新本仓库的 ylhb_mobile_bridge Python 包。地图转换使用 Pillow 和 PyYAML。先用只读配置检查依赖、证书、持久目录和单点导航，再单独启用正式任务。本文配置路径均为容器内可见路径。
+部署时将 `scripts/rosorin_observer.py` 放到容器的 `/home/ubuntu/shared/rosorin-observer/observer.py`。将 `rosorin_mapping.py`、`rosorin_patrol.py`、`rosorin_single_goal.py`、`rosorin_stage_map.py`、`rosorin_keepout.py`、`rosorin_keepout.launch.py` 和 `generate_keepout_mask.py` 放在同一目录。同时更新 `ylhb_mobile_bridge` Python 包。地图转换使用 Pillow 和 PyYAML。先用只读配置检查依赖、证书、持久目录和单点导航，再单独启用正式任务。本文配置路径均为容器内可见路径。
 
 - 建图管理的「暂存所选版本」操作按地图资产 ID 从设备 HTTPS 接口下载 YAML、PGM，核对两个文件摘要后更新 selected.json；加载导航由单独按钮触发。当前支持 8 位灰度 trinary PGM。
 - systemd 用户单元读取 ~/.config/rosorin/observer.env 和临时运行目录中的同名配置，后者覆盖同名参数。部署时保留已验证的设备令牌、作业令牌、心跳地址、容器共享目录、TLS CA、bringup 配置与单点失联超时；用 systemctl --user daemon-reload 重读已安装的单元。
@@ -74,7 +74,7 @@ python3 scripts/rosorin_stage_deployment.py "$deployment_id" --store "$deploymen
 
 在「路线规划 → 发布部署」中找到已就绪的部署，点「准备导航」进入建图管理，核对机器人、地图和部署。先暂存地图，再点「加载地图并启动导航」。进入页面或暂存文件均不会派发目标。切换路线版本时先退出当前导航会话，再以新部署加载。普通无禁区路线仍可按原方式只加载地图。
 
-车端安装时将 rosorin_keepout.py、rosorin_keepout.launch.py、generate_keepout_mask.py 放入 observer.py 同目录，并同步更新 rosorin_mapping.py、rosorin_patrol.py、rosorin_single_goal.py、rosorin_observer.py 和 Python 包。沿用厂商 Nav2 环境，依赖 nav2_costmap_2d、nav2_map_server、nav2_lifecycle_manager。每次加载在本次 MAP_LOAD 的作业目录生成独立配置，读取厂家主参数和局部 TEB 参数并保留其余插件、底盘尺寸和运动参数。厂商启动脚本结构变化、非麦克纳姆配置或地图原点有旋转时，本适配器会报错。
+禁行区沿用厂商 Nav2 环境，依赖 nav2_costmap_2d、nav2_map_server、nav2_lifecycle_manager。每次加载在本次 MAP_LOAD 的作业目录生成独立配置，读取厂家主参数和局部 TEB 参数并保留其余插件、底盘尺寸和运动参数。厂商启动脚本结构变化、非麦克纳姆配置或地图原点有旋转时，本适配器会报错。
 
 导航地图就绪后可先定位。带区路线的目标还需确认会话绑定同一部署、同一地图，实际掩膜的格网和摘要匹配，两个 mask 服务均 active，全局、局部 costmap 已订阅会话专属信息与掩膜，并且全局代价图中禁行栅格已出现致命代价。目标执行中丢失过滤器连接或生命周期就绪状态会请求取消当前 UUID。工作台展示绑定部署和过滤器就绪状态。初始化位姿、取消目标和退出导航仍可独立操作。
 

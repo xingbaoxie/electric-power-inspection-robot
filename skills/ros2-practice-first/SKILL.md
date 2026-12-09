@@ -1,6 +1,6 @@
 ---
 name: ros2-practice-first
-description: Debugs and fixes ROS2 robot runtime problems with logs, dependency order, and real-device verification. Use for Nav2, AMCL, TF, lifecycle, launch sequencing, patrol startup, sensors, actuators, CAN, serial, cameras, SLAM, and Jetson deployment. Prevents mock-heavy or test-count-driven overengineering.
+description: Debugs and fixes ROS2 robot runtime problems with logs, dependency order, and real-device verification. Use for Nav2, AMCL, TF, lifecycle, launch sequencing, patrol startup, sensors, actuators, CAN, serial, cameras, SLAM, and ROSOrin deployment. Prevents mock-heavy or test-count-driven overengineering.
 ---
 
 # ROS2 Practice First
@@ -14,7 +14,7 @@ description: Debugs and fixes ROS2 robot runtime problems with logs, dependency 
 3. 默认不新增测试文件，不追求覆盖率和测试数量。
 4. 除非用户明确要求，否则不运行全仓库 `colcon test`、全量 pytest 或重复测试。
 5. Mock、Fake 和静态字符串断言不能作为 ROS2 运行功能完成的证明。
-6. Nav2、AMCL、TF、lifecycle、传感器、电机、CAN、串口、视觉、SLAM 和 Jetson 性能问题，必须给出实机、仿真或 rosbag 验收步骤。
+6. Nav2、AMCL、TF、lifecycle、传感器、电机、CAN、串口、视觉、SLAM 和 车端性能问题，必须给出实机、仿真或 rosbag 验收步骤。
 7. 修改应尽量小：只改造成真实故障的代码，不顺手重构无关模块，不扩展抽象层，不批量整理测试。
 8. 禁止在一次故障修复中同时新增大量防御逻辑、状态字段、测试矩阵或诊断框架。
 
@@ -85,7 +85,7 @@ description: Debugs and fixes ROS2 robot runtime problems with logs, dependency 
 
 每次 ROS2 运行修复都必须提供：
 
-- Jetson 上的构建命令；
+- 设备环境的构建命令；
 - 启动命令；
 - 用于确认关键 topic、TF、service、action 的命令；
 - 预期日志顺序；

@@ -9,7 +9,7 @@
 | 适用范围 | 当前平台与车端源码；旧版设备的可选字段与能力按协议兼容 |
 | 更新时间 | 2026-12-09 |
 | 验收依据 | 以部署版本和对应 Runbook 结果为准 |
-| 责任人 | 平台后端、Robot Bridge 与 Jetson 机器人端共同维护 |
+| 责任人 | 平台后端、Robot Bridge 与 ROSOrin 车端共同维护 |
 | 单一事实来源 | 平台仓库 `docs/protocol/robot-platform-v1.md`；机器人仓库同路径为字节一致副本 |
 
 兼容原则：同一主版本只允许新增可选字段、可选事件和错误码；不得改变既有字段含义、哈希算法、幂等规则或终态语义。消费者必须忽略未知可选字段，生产者不得删除必填字段。破坏性修改必须升级协议版本。
@@ -20,16 +20,16 @@
 flowchart LR
     Browser[浏览器 / 微信小程序] -->|平台 JWT；/api/v1| Spring[Spring Boot]
     Spring -->|服务端 BRIDGE_API_TOKEN；/bridge/v1| Bridge[Robot Bridge]
-    Jetson[Jetson Cloud Client] -->|HTTPS Heartbeat Pull；Robot Token| Bridge
-    Jetson -->|本机 ROS Topic / Service| ROS2[ROS2 / Nav2 / Patrol Executor]
-    ROS2 -->|真实执行事件| Jetson
+    Device[ROSOrin 车端适配器] -->|HTTPS Heartbeat Pull；Robot Token| Bridge
+    Device -->|本机 ROS Topic / Service| ROS2[ROS2 / Nav2 / Patrol Executor]
+    ROS2 -->|真实执行事件| Device
 ```
 
 - 浏览器和微信小程序只访问 Spring Boot，不访问 `/bridge/v1` 或 `/robot-api/v1`。
 - `BRIDGE_API_TOKEN` 只存在于服务器端，绝不能进入浏览器包、小程序包、localStorage 或前端环境变量。
-- Robot Bridge 不反向访问 Jetson，不保存 Jetson URL，不要求 Jetson 公网 IP、端口映射或入站防火墙规则。
-- Jetson 是公网连接的唯一发起方，通过 HTTPS 主动心跳、ACK、补传事件和下载 deployment。
-- `/api/platform/v1/*` 是 Jetson 本机或可信局域网调试链路，不是公网主链路；配置 Cloud Link 后入站写控制默认关闭。
+- Robot Bridge 不反向访问 车端，不保存 车端 URL，不要求 车端 公网 IP、端口映射或入站防火墙规则。
+- 车端 是公网连接的唯一发起方，通过 HTTPS 主动心跳、ACK、补传事件和下载 deployment。
+- 车端观察与现场操作接口按 ROSOrin 部署指南配置；平台设备通信使用下述设备 API。
 
 ## 3. 标识符定义
 
@@ -37,14 +37,14 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | `taskId` | Spring Boot | 一条业务任务 | 平台数据库 | 否 | 不可跨任务复用 |
 | `executionId` | Spring Boot | 一次任务执行 | 平台与 Bridge | 执行绑定键 | 不可绑定不同 robot/deployment |
-| `deploymentId` | Spring Boot | 一份不可变部署快照 | 平台、Bridge、Jetson | 内容身份键 | 仅相同内容可重试 |
-| `routeRevisionId` | Spring Boot | 一份不可变路线修订 | 平台、Bridge manifest、Jetson | 否 | 不可指向新内容 |
+| `deploymentId` | Spring Boot | 一份不可变部署快照 | 平台、Bridge、车端 | 内容身份键 | 仅相同内容可重试 |
+| `routeRevisionId` | Spring Boot | 一份不可变路线修订 | 平台、Bridge manifest、车端 | 否 | 不可指向新内容 |
 | `executorRouteId` | 路线编辑/发布流程 | 路线内执行入口 | 路线 JSON 与 command | 否 | 可被同一路线重复执行 |
 | `robotId` | 平台运维注册 | 机器人身份全生命周期 | 各端 | 设备鉴权选择键 | 不可在设备间复用 |
-| `commandId` | Robot Bridge | 一条投递命令 | Bridge 与 Jetson | 命令去重键 | 不可复用 |
-| `requestId` | Spring Boot | 一次用户控制意图 | Spring、Bridge、Jetson | 是 | 相同业务载荷可重试；不同载荷禁止 |
-| `bootId` | Jetson 进程启动时 | 一次 mobile bridge 进程生命周期 | 心跳/事件 | 否 | 重启后必须更换 |
-| `sequence` | Jetson SQLite | robot 全局事件流 | Jetson 与 Bridge | 事件去重/顺序键 | 同一 robot 永不复用 |
+| `commandId` | Robot Bridge | 一条投递命令 | Bridge 与 车端 | 命令去重键 | 不可复用 |
+| `requestId` | Spring Boot | 一次用户控制意图 | Spring、Bridge、车端 | 是 | 相同业务载荷可重试；不同载荷禁止 |
+| `bootId` | 设备系统启动时 | 一次设备启动的标识 | 心跳/事件 | 否 | 设备重新启动后更换 |
+| `sequence` | 车端 SQLite | robot 全局事件流 | 车端 与 Bridge | 事件去重/顺序键 | 同一 robot 永不复用 |
 | `leaseToken` | Robot Bridge | 一次命令租约 | Bridge；随 heartbeat 下发 | ACK 租约校验键 | 过期后不可复用 |
 
 任务在 `START_FAILED` 后由用户重新启动时，Spring 必须创建新的 `executionId`；旧执行保持终态并保留审计。网络不确定性下重投同一次启动请求时复用原 `requestId` 和 `executionId`，不得为同一 `executionId` 创建第二条 `START` 命令。
@@ -53,12 +53,12 @@ flowchart LR
 
 | 边界 | 凭据 | 存放位置 | 可读取方 | 绝对禁止读取方 |
 | --- | --- | --- | --- | --- |
-| Jetson → 设备 API | `ROBOT_AUTH_TOKENS_JSON` 中对应 token；Jetson 使用 `YLHB_CLOUD_ROBOT_TOKEN` | 服务器受保护 env；Jetson `platform.env` | `robotbridge` 服务、Jetson systemd 服务 | 浏览器、小程序、普通日志、仓库 |
-| Spring → 管理 API | `BRIDGE_API_TOKEN` | 服务器受保护 env / Spring 服务凭据 | Robot Bridge、Spring Boot 服务 | 浏览器、小程序、Jetson、仓库 |
-| Bridge → 平台 API | `PLATFORM_BEARER_TOKEN` | Robot Bridge 受保护 env | Robot Bridge 与 Spring 服务端 | 浏览器、Jetson、仓库 |
-| 用户 → Spring | 平台 JWT | 浏览器会话存储 | 用户浏览器与 Spring | Robot Bridge、Jetson |
+| 车端 → 设备 API | `ROBOT_AUTH_TOKENS_JSON` 中对应 token；车端 使用 `YLHB_CLOUD_ROBOT_TOKEN` | 服务器受保护 env；车端 `observer.env` | `robotbridge` 服务、车端适配器服务 | 浏览器、小程序、普通日志、仓库 |
+| Spring → 管理 API | `BRIDGE_API_TOKEN` | 服务器受保护 env / Spring 服务凭据 | Robot Bridge、Spring Boot 服务 | 浏览器、小程序、车端、仓库 |
+| Bridge → 平台 API | `PLATFORM_BEARER_TOKEN` | Robot Bridge 受保护 env | Robot Bridge 与 Spring 服务端 | 浏览器、车端、仓库 |
+| 用户 → Spring | 平台 JWT | 浏览器会话存储 | 用户浏览器与 Spring | Robot Bridge、车端 |
 
-所有 API Token 使用 `Authorization: Bearer token-placeholder`。日志只能记录 robotId、requestId、commandId、HTTP 状态和脱敏后的服务器 URL；不得记录 Authorization、Token JSON、JWT、URL userinfo/query 或完整 env。轮换时先让服务端短期同时接受新旧设备 token，更新 Jetson 后确认 heartbeat，再删除旧 token；管理 token 应先更新 Spring 服务端，再重启 Bridge 与 Spring，并通过本机管理 health 验证。凭据文件建议 `root:robotbridge 0640`，Jetson `platform.env` 建议 `0600`。
+所有 API Token 使用 `Authorization: Bearer token-placeholder`。日志只能记录 robotId、requestId、commandId、HTTP 状态和脱敏后的服务器 URL；不得记录 Authorization、Token JSON、JWT、URL userinfo/query 或完整 env。轮换时先让服务端短期同时接受新旧设备 token，更新 车端 后确认 heartbeat，再删除旧 token；管理 token 应先更新 Spring 服务端，再重启 Bridge 与 Spring，并通过本机管理 health 验证。凭据文件建议 `root:robotbridge 0640`，车端 `observer.env` 建议 `0600`。
 
 ## 5. 通用 HTTP 合同
 
@@ -91,13 +91,13 @@ flowchart LR
 | `protocolVersion` | string | 是 | 固定 `1.0` |
 | `robotId` | string | 是 | 设备身份 |
 | `bootId` | string | 是 | 本次进程启动身份 |
-| `softwareVersion` | string | 是 | Jetson 软件版本 |
+| `softwareVersion` | string | 是 | 车端 软件版本 |
 | `state` | string | 是 | `idle/starting/running/paused/manual_takeover/returning_home/waiting_loop/succeeded/failed/canceled` |
 | `executionId` | string/null | 否 | 当前 execution；GPS 与巡逻上下文统一使用该字段 |
 | `activeExecutionId` | string/null | 否 | 旧客户端兼容字段；新客户端应发送 `executionId` |
 | `activeDeploymentId` | string/null | 否 | 当前 deployment |
 | `lastReceivedCommandId` | string/null | 否 | 最近持久化命令 |
-| `latestLocalEventSequence` | integer | 是 | Jetson 本地最新事件序号 |
+| `latestLocalEventSequence` | integer | 是 | 车端 本地最新事件序号 |
 | `mapPose` | object/null | 否 | map 坐标位姿 |
 | `odomPose` | object/null | 否 | odom 坐标位姿 |
 | `patrol` | object/null | 否 | 当前路线、目标、巡逻阶段和轮次快照 |
@@ -196,7 +196,7 @@ HTTP：`200`、`400 INVALID_REQUEST`、`401 AUTH_FAILED`。心跳是可重试且
 {"commandId": "command-demo", "state": "ACKED"}
 ```
 
-HTTP：`200`、`400 INVALID_REQUEST`、`401 AUTH_FAILED`、`409 INVALID_LEASE`。相同有效 ACK 可安全重试，但 lease 过期或已换租约时必须重新 heartbeat；ACK 只表示 Jetson 已持久化，绝不表示 ROS 已执行。
+HTTP：`200`、`400 INVALID_REQUEST`、`401 AUTH_FAILED`、`409 INVALID_LEASE`。相同有效 ACK 可安全重试，但 lease 过期或已换租约时必须重新 heartbeat；ACK 只表示 车端 已持久化，绝不表示 ROS 已执行。
 
 ### 6.3 `POST /robot-api/v1/events/batch`
 
@@ -264,13 +264,13 @@ multipart 字段：
 | `yamlSha256` | 是 | 原始 YAML 字节审计哈希 |
 | `pgmSha256` | 是 | 原始 PGM 字节哈希 |
 
-内容身份不使用原始 YAML 哈希。Jetson 与 Spring 分别独立计算下列 JSON，键排序、无空白后做 SHA-256；浮点数使用无多余零的十进制字符串，缺失的 `negate/occupied_thresh/free_thresh/mode` 分别按 `0/0.65/0.25/trinary` 归一化：
+内容身份不使用原始 YAML 哈希。车端 与 Spring 分别独立计算下列 JSON，键排序、无空白后做 SHA-256；浮点数使用无多余零的十进制字符串，缺失的 `negate/occupied_thresh/free_thresh/mode` 分别按 `0/0.65/0.25/trinary` 归一化：
 
 ```json
 {"freeThresh":"0.25","mode":"trinary","negate":0,"occupiedThresh":"0.65","origin":["-2.89","-6.37","0"],"pgmSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","resolution":"0.05"}
 ```
 
-Spring 只接受 `image/resolution/origin/negate/occupied_thresh/free_thresh/mode`，并返回自己计算的身份；Jetson 必须核对完全一致。
+Spring 只接受 `image/resolution/origin/negate/occupied_thresh/free_thresh/mode`，并返回自己计算的身份；车端 必须核对完全一致。
 
 成功响应为原始 JSON：
 
@@ -526,7 +526,7 @@ stateDiagram-v2
     LEASED --> QUEUED: lease 过期后可重投
     LEASED --> ACKED: ACK RECEIVED
     LEASED --> REJECTED: ACK REJECTED
-    ACKED --> DISPATCHED: Jetson 已持久 publish ROS command
+    ACKED --> DISPATCHED: 车端已交给本机执行器并记录状态
     DISPATCHED --> APPLIED: 对应真实 ROS 事件
     ACKED --> REJECTED: command_rejected
     ACKED --> FAILED: command_failed
@@ -536,8 +536,8 @@ stateDiagram-v2
 
 - HTTP `202` 只代表 Bridge 已持久化 `QUEUED`。
 - `LEASED` 是服务器租约；15 秒租约过期后可重投，必须使用新 leaseToken。
-- ACK `RECEIVED` 只代表 Jetson SQLite 已持久化命令。
-- `DISPATCHED` 是 Jetson 本地状态，表示 ROS publish 已成功并持久记录；当前 Bridge SQLite 可能仍显示 ACKED，直到收到结果事件。
+- ACK `RECEIVED` 只代表 车端 SQLite 已持久化命令。
+- `DISPATCHED` 是 车端 本地状态，表示命令已交给本机执行器并记录；当前 Bridge SQLite 可能仍显示 ACKED，直到收到结果事件。
 - `APPLIED` 必须来自 `route_started/route_paused/route_resumed/manual_takeover/route_canceled` 等真实 ROS 事件。
 - `requestId` 是管理命令幂等键；相同 requestId 与不同业务 payload 必须 `409 IDEMPOTENCY_CONFLICT`。
 
@@ -577,7 +577,7 @@ Spring 平台状态包括 `CREATED/STARTING/WAITING_LOCAL_CONFIRM/RUNNING/PAUSIN
 
 ## 10. 事件与 sequence
 
-- `sequence` 由 Jetson `DeploymentStore.append_event` 为 robot 全局递增分配，不按 execution 重置。
+- `sequence` 由 车端 `DeploymentStore.append_event` 为 robot 全局递增分配，不按 execution 重置。
 - `afterSequence` 是排他下界；查询结果只含 `sequence > afterSequence`。
 - Bridge 只确认从已确认游标开始的连续区间。缺口之后的事件可以先保存，但不能改变 command/execution 状态。
 - 重复 `(robotId, sequence)` 不重复插入，也不会重复改变状态。
@@ -595,7 +595,7 @@ ROSOrin 的点位事件在 `payload` 带巡检圈次 `cycle`、点序 `target_in
 - `mapImageSha256`：原始 PGM 完整字节 SHA-256。
 - `yamlName`、`pgmName` 保留原始文件名，只允许 basename 与 `.yaml/.yml/.pgm` 安全后缀。
 - deployment 不可变：同一 deploymentId 相同身份与完整内容可幂等返回；不同内容或不完整缓存返回 `409 DEPLOYMENT_CONFLICT`。
-- Jetson 校验顺序：manifest 身份 → 下载 route/YAML/PGM → 大小限制 → 路线 JSON 与 schema → route 两类哈希 → PGM 哈希 → YAML image 文件名 → route-map 绑定 → staging 原子安装。
+- 车端 校验顺序：manifest 身份 → 下载 route/YAML/PGM → 大小限制 → 路线 JSON 与 schema → route 两类哈希 → PGM 哈希 → YAML image 文件名 → route-map 绑定 → staging 原子安装。
 
 发起部署使 Bridge 缓存进入 `READY_FOR_ROBOT`。当前任务启动时，车端按部署 ID 查找本地包，缺少时下载并校验。部署包按 ID 保存，当前导航地图由独立的地图加载操作管理。
 
@@ -628,28 +628,27 @@ ROSOrin 的点位事件在 `payload` 带巡检圈次 `cycle`、点序 `target_in
 | `MAP_HASH_MISMATCH` | 400 | PGM 哈希不一致，禁止执行 |
 | `INVALID_ROUTE` | 400 | 路线 JSON/schema/绑定非法 |
 | `INVALID_MAP` | 400 | YAML/PGM 或 image 绑定非法 |
-| `INBOUND_CONTROL_DISABLED` | 409 | Jetson 本地入站写控制默认关闭 |
+| `INBOUND_CONTROL_DISABLED` | 409 | 车端 本地入站写控制默认关闭 |
 | `TIMEOUT` | 504/业务错误 | 调用超时；最终状态以查询/事件为准 |
 | `INTERNAL_ERROR` | 500 | 未分类服务端错误；记录 requestId 后排障 |
 
-实现还可能返回更细的 Jetson 本地错误，例如 `INVALID_COMMAND`、`COMMAND_CONFLICT`、`ROS_PUBLISH_FAILED`；跨系统对外时应映射到以上稳定错误码或作为 `lastErrorCode` 保留。
+实现还可能返回更细的 车端 本地错误，例如 `INVALID_COMMAND`、`COMMAND_CONFLICT`、`ROS_PUBLISH_FAILED`；跨系统对外时应映射到以上稳定错误码或作为 `lastErrorCode` 保留。
 
 ## 13. 网络、离线与恢复
 
 - 空闲心跳默认 3 秒；活动/领到命令默认 1 秒；以服务端 `nextHeartbeatSec` 为准。
 - Bridge 查询 robot 时以最后心跳 12 秒作为当前离线判定阈值。
 - 网络失败采用 1、2、4、8、15、30 秒上限序列并加抖动；`YLHB_CLOUD_MAX_BACKOFF_SEC` 可限制最大值。
-- 服务端返回数字 `Retry-After` 时 Jetson 优先使用，并限制到最大退避。
+- 服务端返回数字 `Retry-After` 时 车端 优先使用，并限制到最大退避。
 - 断网不会停止已在 ROS 中执行的巡检；本地安全控制、急停与 Nav2 继续有效。
 - 恢复后先 heartbeat 获取 `acceptedEventSequence`，再从连续游标补传事件；命令恢复依据本地 command 状态和真实巡逻状态处理。
-- UI 手动关闭只令 Cloud Client 进入 `DISABLED`，暂停云端心跳、命令领取和事件上传，不停止当前巡检；重新开启后补传积压事件。
 - 配置缺失为 `UNCONFIGURED`；开启连接过程为 `CONNECTING`；成功为 `CONNECTED`；网络退避为 `BACKOFF`。
 
 ## 14. 当前实现边界
 
 - Spring Boot 已实现 `app.robot.mode=bridge`、不可变 execution 快照、启动资格校验、Bridge START/控制投递、事件轮询与状态映射；仍需部署到服务器并完成无运动与现场实机验收。
 - Bridge 管理 API 返回原始 JSON，Spring 必须在服务端适配并继续向前端返回 `ApiResponse`。
-- `HttpRobotGateway/MobileBridgeClient` 是旧 Jetson `/api/debug` 局域网直连模式，不能复用为 Heartbeat Bridge Client。
+- 现有局域网直连接口属于早期设备兼容路径。ROSOrin 正式任务使用 Bridge 设备会话。
 - `READY_FOR_ROBOT` 只表示 Bridge 已缓存并校验路线与地图，不表示已创建 execution、已入队 START、机器人已领取命令或 ROS 已开始运动。
 
 ## 15. 浏览器到 Spring 业务 API
@@ -667,7 +666,7 @@ ROSOrin 的点位事件在 `payload` 带巡检圈次 `cycle`、点序 `target_in
 | `POST /api/v1/tasks/{taskId}/takeover` | execution 为 `RUNNING`，带接管原因 | HTTP `202`，进入 `TAKEOVER_PENDING` |
 | `POST /api/v1/tasks/{taskId}/cancel` | execution 为 `STARTING`、`WAITING_LOCAL_CONFIRM`、`RUNNING` 或 `PAUSED` | HTTP `202`，进入 `CANCELLING` |
 
-旧式 `/dispatch` 仅保留给 simulation/legacy 任务，不用于绑定 `routeRevisionId` 的 Bridge 任务。所有 `202` 都只表示请求已接受或命令已入队；只有 Jetson ACK、ROS publish 和对应真实事件逐级出现后，才能确认后续阶段。
+旧式 `/dispatch` 仅保留给 simulation/legacy 任务，不用于绑定 `routeRevisionId` 的 Bridge 任务。所有 `202` 都只表示请求已接受或命令已入队；只有车端 ACK、执行器受理和对应真实事件逐级出现后，才能确认后续阶段。
 
 ## 16. 端到端时序
 
@@ -676,7 +675,7 @@ sequenceDiagram
     participant Browser
     participant Spring
     participant Bridge
-    participant Jetson
+    participant Device as ROSOrin 车端
     participant ROS
     Browser->>Spring: POST /tasks (routeRevisionId)
     Spring-->>Browser: Task + executionId (CREATED)
@@ -687,11 +686,11 @@ sequenceDiagram
     Spring-->>Browser: 202 STARTING
     Spring->>Bridge: POST execution/start
     Bridge-->>Spring: 202 QUEUED + commandId
-    Jetson->>Bridge: heartbeat 拉取 START
-    Jetson->>Bridge: ACK RECEIVED
-    Jetson->>ROS: 发布云端巡逻命令
-    ROS-->>Jetson: route_started / progress / terminal event
-    Jetson->>Bridge: events/batch
+    Device->>Bridge: heartbeat 拉取 START
+    Device->>Bridge: ACK RECEIVED
+    Device->>ROS: 交给本机巡检执行器
+    ROS-->>Device: route_started / progress / terminal event
+    Device->>Bridge: events/batch
     Spring->>Bridge: 轮询 execution/events
     Spring-->>Browser: STOMP execution 状态与事件
 ```
