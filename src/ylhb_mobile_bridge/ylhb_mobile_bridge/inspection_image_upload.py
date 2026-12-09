@@ -332,6 +332,12 @@ class InspectionImageUploadWorker:
             self._field("capturedAt", record["captured_at"], boundary),
             self._field("imageSha256", record["image_sha256"], boundary),
         ]
+        # ROSOrin persists this identity before the first upload attempt.
+        identity = record.get("capture_identity", "").rsplit(":", 3)
+        if (len(identity) == 4 and identity[0] == record["execution_id"]
+                and identity[1].isdigit() and identity[2].isdigit() and identity[3] == "ARRIVAL"):
+            parts.extend([self._field("cycle", identity[1], boundary),
+                          self._field("targetIndex", identity[2], boundary)])
         file_header = (
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; "
             f"filename=\"{image_path.name}\"\r\nContent-Type: image/jpeg\r\n\r\n"

@@ -43,6 +43,8 @@ class RosorinPatrol:
         message = None
         if event:
             source = cmd or self.state["start"]
+            if "payload" in details:
+                details["payload"]["cycle"] = (state or self.state).get("cycle", 1)
             message = dict(schema_version="1.0", robot_id=self.robot, boot_id=self.boot,
                            event=event, request_id=source["requestId"], command_id=source["commandId"],
                            execution_id=source["executionId"], deployment_id=source["deploymentId"], **details)
@@ -116,12 +118,12 @@ class RosorinPatrol:
         if pending:
             pending.set()
 
-    def interrupt(self, reason):
+    def interrupt(self, reason, capture_failed=False):
         state = self.state
         if state.get("control"):
             self.save({**state, "control": None}, "command_failed", state["control"], "FAILED", error_message=reason)
         self.save({**self.state, "mode": "paused", "error": reason}, "route_interrupted",
-                  payload={"reason": reason, "target_index": state["index"]}, error_message=reason)
+                  payload={"reason": reason, "target_index": state["index"], "capture_failed": capture_failed}, error_message=reason)
 
     def tick(self):
         with self.ops.lock:
@@ -213,10 +215,14 @@ class RosorinPatrol:
                     return
                 evidence = {}
                 if point.get("capture_photo"):
-                    evidence = self.capture(state, point, self.images)
+                    try:
+                        evidence = self.capture(state, point, self.images)
+                    except Exception as exc:
+                        self.interrupt(str(exc)[:240], capture_failed=True)
+                        return
                     if evidence is None:
                         if time.time() - state["reachedAt"] > point.get("task_duration_sec", 0) + 8:
-                            self.interrupt("NEW_STATIONARY_FRAME_TIMEOUT")
+                            self.interrupt("NEW_STATIONARY_FRAME_TIMEOUT", capture_failed=True)
                         return
                 self.save({**state, "index": index + 1, "phase": "next", "retries": 0},
                           "target_task_finished", payload={"target_id": point["id"], "target_index": index, **evidence})
