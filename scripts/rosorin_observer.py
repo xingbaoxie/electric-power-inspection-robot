@@ -21,6 +21,7 @@ from lifecycle_msgs.srv import GetState
 from action_msgs.msg import GoalStatusArray
 from nav2_msgs.srv import GetCostmap, SetInitialPose
 from nav_msgs.msg import OccupancyGrid, Odometry
+from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformException, TransformListener
 from rclpy.node import Node
 from rclpy.qos import ReliabilityPolicy, DurabilityPolicy, QoSProfile, qos_profile_sensor_data
@@ -68,16 +69,18 @@ class Observer(Node):
         self.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.receive_amcl,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.transforms = Buffer()
-        self.listener = TransformListener(self.transforms, self)
         self.create_subscription(OccupancyGrid, "/map", self.receive_map,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(UInt16, "/ros_robot_controller/battery", self.receive_battery,
                                  qos_profile_sensor_data)
+        # Subscriptions on this reader are taken by timers on the main executor.
+        self.sensor_reader = Node("rosorin_imu_health_reader", context=self.context,
+                                  enable_rosout=False, start_parameter_services=False)
+        self.listener = TransformListener(self.transforms, self.sensor_reader)
+        self.create_timer(0.025, self.sample_transforms)
         # Health needs the newest IMU timestamp. Keep one DDS sample and take it
         # on a timer so the main executor need not wake for every IMU frame.
-        self.imu_reader = Node("rosorin_imu_health_reader", context=self.context,
-                               enable_rosout=False, start_parameter_services=False)
-        self.imu_subscription = self.imu_reader.create_subscription(
+        self.imu_subscription = self.sensor_reader.create_subscription(
             Imu, "/imu", lambda msg: None,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.create_timer(0.1, self.sample_imu)
@@ -193,6 +196,17 @@ class Observer(Node):
                 self.nav_states[name] = label
                 if name == "amcl" and label == "unavailable":
                     self.amcl = None
+
+    def sample_transforms(self):
+        for subscription, callback in ((self.listener.tf_static_sub, self.listener.static_callback),
+                                       (self.listener.tf_sub, self.listener.callback)):
+            with subscription.handle:
+                # Bound work per timer tick so a burst cannot monopolize the executor.
+                for _ in range(64):
+                    sample = subscription.handle.take_message(TFMessage, False)
+                    if sample is None:
+                        break
+                    callback(sample[0])
 
     def sample_imu(self):
         with self.imu_subscription.handle:
@@ -619,7 +633,7 @@ def main():
             images.stop()
         server.shutdown()
         server.server_close()
-        node.imu_reader.destroy_node()
+        node.sensor_reader.destroy_node()
         node.destroy_node()
 
 
