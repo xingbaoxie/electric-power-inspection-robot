@@ -2,7 +2,6 @@ import copy
 import hashlib
 import json
 import sys
-import os
 import subprocess
 from pathlib import Path
 
@@ -242,66 +241,6 @@ def test_load_route_file_reads_and_validates_json():
     loaded = load_route_file(str(TEST_ROUTE_PATH))
 
     assert loaded["active_route_id"] == loaded["routes"][0]["id"]
-
-
-def test_auto_route_path_selects_only_matching_route(tmp_path):
-    route_path = tmp_path / "route_patrol_001.json"
-    route_path.write_text("{}", encoding="utf-8")
-    (tmp_path / "my_map.json").write_text("{}", encoding="utf-8")
-
-    assert patrol_route_store.resolve_route_file_path(
-        "auto",
-        tmp_path,
-    ) == route_path
-
-
-def test_auto_route_path_selects_highest_route_number(tmp_path):
-    first = tmp_path / "route_patrol_001.json"
-    latest = tmp_path / "route_patrol_010.json"
-    first.write_text("{}", encoding="utf-8")
-    latest.write_text("{}", encoding="utf-8")
-    os.utime(first, (200.0, 200.0))
-    os.utime(latest, (100.0, 100.0))
-
-    assert patrol_route_store.resolve_route_file_path(
-        "auto",
-        tmp_path,
-    ) == latest
-
-
-def test_auto_route_path_uses_mtime_when_numbers_cannot_be_parsed(tmp_path):
-    older = tmp_path / "route_patrol_alpha.json"
-    newer = tmp_path / "route_patrol_latest.json"
-    older.write_text("{}", encoding="utf-8")
-    newer.write_text("{}", encoding="utf-8")
-    os.utime(older, (100.0, 100.0))
-    os.utime(newer, (200.0, 200.0))
-
-    assert patrol_route_store.resolve_route_file_path(
-        "auto",
-        tmp_path,
-    ) == newer
-
-
-def test_auto_route_path_fails_clearly_when_no_routes_exist(tmp_path):
-    with pytest.raises(ValueError, match="no patrol route files found"):
-        patrol_route_store.resolve_route_file_path("auto", tmp_path)
-
-
-def test_auto_route_path_can_be_optional_when_no_routes_exist(tmp_path):
-    assert patrol_route_store.resolve_route_file_path(
-        "auto", tmp_path, required=False,
-    ) is None
-
-
-def test_explicit_absolute_route_path_is_preserved(tmp_path):
-    route_path = tmp_path / "custom.json"
-    route_path.write_text("{}", encoding="utf-8")
-
-    assert patrol_route_store.resolve_route_file_path(
-        str(route_path),
-        tmp_path,
-    ) == route_path
 
 
 def test_missing_start_pose_fails():

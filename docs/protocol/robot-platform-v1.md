@@ -648,7 +648,6 @@ ROSOrin 的点位事件在 `payload` 带巡检圈次 `cycle`、点序 `target_in
 
 - Spring Boot 已实现 `app.robot.mode=bridge`、不可变 execution 快照、启动资格校验、Bridge START/控制投递、事件轮询与状态映射；仍需部署到服务器并完成无运动与现场实机验收。
 - Bridge 管理 API 返回原始 JSON，Spring 必须在服务端适配并继续向前端返回 `ApiResponse`。
-- 现有局域网直连接口属于早期设备兼容路径。ROSOrin 正式任务使用 Bridge 设备会话。
 - `READY_FOR_ROBOT` 只表示 Bridge 已缓存并校验路线与地图，不表示已创建 execution、已入队 START、机器人已领取命令或 ROS 已开始运动。
 
 ## 15. 浏览器到 Spring 业务 API
@@ -666,7 +665,7 @@ ROSOrin 的点位事件在 `payload` 带巡检圈次 `cycle`、点序 `target_in
 | `POST /api/v1/tasks/{taskId}/takeover` | execution 为 `RUNNING`，带接管原因 | HTTP `202`，进入 `TAKEOVER_PENDING` |
 | `POST /api/v1/tasks/{taskId}/cancel` | execution 为 `STARTING`、`WAITING_LOCAL_CONFIRM`、`RUNNING` 或 `PAUSED` | HTTP `202`，进入 `CANCELLING` |
 
-旧式 `/dispatch` 仅保留给 simulation/legacy 任务，不用于绑定 `routeRevisionId` 的 Bridge 任务。所有 `202` 都只表示请求已接受或命令已入队；只有车端 ACK、执行器受理和对应真实事件逐级出现后，才能确认后续阶段。
+`/dispatch` 用于 simulation 模式的任务。绑定 `routeRevisionId` 的 Bridge 任务通过执行与命令接口启动。所有 `202` 都只表示请求已接受或命令已入队；只有车端 ACK、执行器受理和对应真实事件逐级出现后，才能确认后续阶段。
 
 ## 16. 端到端时序
 

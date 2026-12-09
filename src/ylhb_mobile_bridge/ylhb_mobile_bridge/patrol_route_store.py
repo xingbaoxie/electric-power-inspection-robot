@@ -2,17 +2,15 @@ import copy
 import hashlib
 import json
 import math
-import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Tuple, Union
 
 import yaml
 
 
 FAILURE_POLICIES = {"abort", "abort_and_return_home"}
 SCHEDULE_MODES = {"interval"}
-ROUTE_FILE_PATTERN = "route_patrol_*.json"
 ROUTE_NUMBER_PATTERN = re.compile(r"^route_patrol_(\d+)\.json$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MAP_BINDING_ERROR = (
@@ -283,67 +281,6 @@ def _validate_keepout_zones(
             normalized_zone["mask_padding_m"] = mask_padding
         normalized.append(normalized_zone)
     return normalized
-
-
-def default_workspace_dir() -> Path:
-    return Path(os.environ.get("WS_DIR", Path.home() / "ros2_DL")).expanduser()
-
-
-def default_route_directory() -> Path:
-    return default_workspace_dir() / "maps"
-
-
-def resolve_route_file_path(
-    route_file_path: str,
-    route_directory: Union[str, Path, None] = None,
-    required: bool = True,
-) -> Optional[Path]:
-    requested_path = str(route_file_path).strip()
-    if requested_path != "auto":
-        explicit_path = Path(requested_path).expanduser()
-        if not explicit_path.is_absolute():
-            raise ValueError(
-                "route_file_path must be 'auto' or an absolute path"
-            )
-        return explicit_path
-
-    directory = (
-        default_route_directory()
-        if route_directory in (None, "")
-        else Path(route_directory).expanduser()
-    )
-    candidates = list(directory.glob(ROUTE_FILE_PATTERN))
-    if not candidates:
-        if not required:
-            return None
-        raise ValueError(
-            f"no patrol route files found in {directory} "
-            f"matching {ROUTE_FILE_PATTERN}"
-        )
-
-    numbered_candidates = []
-    for candidate in candidates:
-        match = ROUTE_NUMBER_PATTERN.match(candidate.name)
-        if match:
-            numbered_candidates.append((int(match.group(1)), candidate))
-
-    if numbered_candidates:
-        return max(
-            numbered_candidates,
-            key=lambda item: (
-                item[0],
-                item[1].stat().st_mtime,
-                item[1].name,
-            ),
-        )[1]
-
-    return max(
-        candidates,
-        key=lambda candidate: (
-            candidate.stat().st_mtime,
-            candidate.name,
-        ),
-    )
 
 
 def load_route_file(path: str) -> Dict[str, Any]:
