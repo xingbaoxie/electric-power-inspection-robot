@@ -1,0 +1,136 @@
+--- a/src/ros2_device.cc
++++ b/src/ros2_device.cc
+@@ -380,8 +380,9 @@
+   camera_parameters_.GetIrCameraInfo(ir_camera_info);
+ 
+   deptrum::stream::StreamFrames frames;
++  sensor_msgs::msg::PointCloud2 xyz_cloud;
++  sensor_msgs::msg::PointCloud2 xyzrgb_cloud;
+   rclcpp::WallRate loop_rate(params_.ir_fps);
+-  // sensor_msgs::PointCloud2 colored_msg;
+   while (running_ && rclcpp::ok()) {
+     status = streams_->GetFrames(frames, 2000);
+     if (status != 0) {
+@@ -429,24 +430,21 @@
+       }
+       if ((frame->frame_type == deptrum::FrameType::kRgbdPointCloudFrame ||
+            frame->frame_type == deptrum::FrameType::kPointCloudFrame) &&
+-          params_.point_cloud_enable) {
+-        // TimestampToRos(frame->timestamp, capture_time);
+-        sensor_msgs::msg::PointCloud2 tmp_point_cloud;
+-        if (frame->frame_type == deptrum::FrameType::kPointCloudFrame) {
+-          status = PointCloudFrameToRos(tmp_point_cloud, *frame);
+-        } else if (frame->frame_type == deptrum::FrameType::kRgbdPointCloudFrame) {
+-          status = PointCloudFrameToColorRos(tmp_point_cloud, *frame);
+-        } else {
+-          continue;
+-        }
++          params_.point_cloud_enable &&
++          (pointcloud_publisher_->get_subscription_count() != 0 ||
++           pointcloud_publisher_->get_intra_process_subscription_count() != 0)) {
++        const bool colored = frame->frame_type == deptrum::FrameType::kRgbdPointCloudFrame;
++        auto& point_cloud = colored ? xyzrgb_cloud : xyz_cloud;
++        status = colored ? PointCloudFrameToColorRos(point_cloud, *frame)
++                         : PointCloudFrameToRos(point_cloud, *frame);
+         if (status != 0) {
+           LOG(ERROR) << "Failed to get point cloud frame";
+           rclcpp::shutdown();
+           exit(status);
+         }
+-        tmp_point_cloud.header.stamp = capture_time;
+-        tmp_point_cloud.header.frame_id = camera_parameters_.depth_camera_frame_;
+-        pointcloud_publisher_->publish(tmp_point_cloud);
++        point_cloud.header.stamp = capture_time;
++        point_cloud.header.frame_id = camera_parameters_.depth_camera_frame_;
++        pointcloud_publisher_->publish(point_cloud);
+       }
+     }
+ 
+@@ -477,16 +475,24 @@
+   //           << "point_frame.size=" << point_frame.size << ","
+   //           << "sizeof(PointXyz<float>)=" << sizeof(PointXyz<float>);
+ 
++  using sensor_msgs::msg::PointField;
+   sensor_msgs::PointCloud2Modifier pcd_modifier(point_cloud);
+-  pcd_modifier.setPointCloud2FieldsByString(1, "xyz");
++  pcd_modifier.setPointCloud2Fields(3,
++                                    "x", 1, PointField::FLOAT32,
++                                    "y", 1, PointField::FLOAT32,
++                                    "z", 1, PointField::FLOAT32);
++  pcd_modifier.resize(point_count);
++  if (point_count == 0) {
++    return 0;
++  }
+ 
+   sensor_msgs::PointCloud2Iterator<float> iter_x(point_cloud, "x");
+   sensor_msgs::PointCloud2Iterator<float> iter_y(point_cloud, "y");
+   sensor_msgs::PointCloud2Iterator<float> iter_z(point_cloud, "z");
+-  pcd_modifier.resize(point_count);
+   deptrum::PointXyz<float>* current_point = static_cast<deptrum::PointXyz<float>*>(
+       point_frame.data.get());
+   deptrum::PointXyz<float> point;
++  size_t valid_points = 0;
+   for (size_t i = 0; i < point_count; i++) {
+     point = current_point[i];
+     if (point.z <= 0.0f) {
+@@ -498,8 +504,12 @@
+       ++iter_x;
+       ++iter_y;
+       ++iter_z;
+-    }
+-  }
++      ++valid_points;
++    }
++  }
++  // The SDK supplies an image-sized buffer. Publish only the valid points we copied.
++  point_cloud.height = 1;
++  pcd_modifier.resize(valid_points);
+   return 0;
+ }
+ 
+@@ -513,8 +523,17 @@
+ 
+   const size_t point_count = point_frame.size / sizeof(PointXyzRgb<float>);
+ 
++  using sensor_msgs::msg::PointField;
+   sensor_msgs::PointCloud2Modifier pcd_modifier(point_cloud);
+-  pcd_modifier.setPointCloud2FieldsByString(2, "xyz", "rgb");
++  pcd_modifier.setPointCloud2Fields(4,
++                                    "x", 1, PointField::FLOAT32,
++                                    "y", 1, PointField::FLOAT32,
++                                    "z", 1, PointField::FLOAT32,
++                                    "rgb", 1, PointField::FLOAT32);
++  pcd_modifier.resize(point_count);
++  if (point_count == 0) {
++    return 0;
++  }
+ 
+   sensor_msgs::PointCloud2Iterator<float> iter_x(point_cloud, "x");
+   sensor_msgs::PointCloud2Iterator<float> iter_y(point_cloud, "y");
+@@ -522,11 +541,11 @@
+   sensor_msgs::PointCloud2Iterator<uint8_t> iter_r(point_cloud, "r");
+   sensor_msgs::PointCloud2Iterator<uint8_t> iter_g(point_cloud, "g");
+   sensor_msgs::PointCloud2Iterator<uint8_t> iter_b(point_cloud, "b");
+-  pcd_modifier.resize(point_count);
+ 
+   deptrum::PointXyzRgb<float>* current_point = static_cast<deptrum::PointXyzRgb<float>*>(
+       point_frame.data.get());
+   deptrum::PointXyzRgb<float> point;
++  size_t valid_points = 0;
+   for (size_t i = 0; i < point_count; i++) {
+     point = current_point[i];
+ 
+@@ -545,7 +564,11 @@
+       ++iter_r;
+       ++iter_g;
+       ++iter_b;
+-    }
+-  }
++      ++valid_points;
++    }
++  }
++  // The SDK supplies an image-sized buffer. Publish only the valid points we copied.
++  point_cloud.height = 1;
++  pcd_modifier.resize(valid_points);
+   return 0;
+ }
