@@ -61,7 +61,7 @@ def stage_map(root, asset_id):
     qz, qw = math.sin(yaw / 2), math.cos(yaw / 2)
     angle = math.atan2(2 * qw * qz, 1 - 2 * qz * qz)
     geometry = struct.pack("<IIfddd", width, height, meta["resolution"], x, y, angle)
-    selected = dict(assetId=asset_id, siteId=asset["siteId"], name="navigation_map", image=image_name,
+    selected = dict(assetId=asset_id, name="navigation_map", image=image_name,
                     displayName=asset["yamlName"], yamlSha256=asset["yamlSha256"], pgmSha256=asset["pgmSha256"],
                     gridSha256=hashlib.sha256(geometry + pixels.translate(bytes(lookup))).hexdigest())
     root.mkdir(parents=True, exist_ok=True)

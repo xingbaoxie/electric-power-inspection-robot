@@ -68,6 +68,7 @@ class MappingOperations:
         if not config.exists():
             return None
         asset = json.loads(config.read_text())
+        asset.pop("siteId", None)
         if not re.fullmatch(r"map_[a-zA-Z0-9_]+", asset["assetId"]) or not re.fullmatch(r"[A-Za-z0-9_-]+", asset["name"]):
             raise OperationError(409, "INVALID_MAP_MANIFEST")
         if verify:

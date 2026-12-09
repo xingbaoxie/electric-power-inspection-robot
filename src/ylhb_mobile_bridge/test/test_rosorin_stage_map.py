@@ -19,7 +19,7 @@ def test_stage_map_preserves_last_selection_on_corrupt_download(tmp_path, monkey
     monkeypatch.delenv("YLHB_CLOUD_CA_FILE", raising=False)
     pgm = b"P5\n2 2\n255\n" + bytes([0, 254, 205, 0])
     yaml = b"image: room.pgm\nresolution: 0.05\norigin: [1, 2, 0]\nfree_thresh: 0.196\noccupied_thresh: 0.65\n"
-    manifest = dict(id="map_room", siteId="site", filesReady=True, status="AVAILABLE",
+    manifest = dict(id="map_room", filesReady=True, status="AVAILABLE",
                     width=2, height=2, pgmName="room.pgm", yamlName="room.yaml",
                     pgmSha256=hashlib.sha256(pgm).hexdigest(), yamlSha256=hashlib.sha256(yaml).hexdigest())
     parts = dict(manifest=json.dumps(manifest).encode(), yaml=yaml, pgm=pgm)

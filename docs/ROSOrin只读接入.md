@@ -27,7 +27,7 @@ GET /live 返回 map 坐标系的栅格、TF 位姿、激光点与单路健康�
 
 ## 加载已暂存的导航地图
 
-运维先将已确认可用的地图暂存在 ROSORIN_MAPPING_DIR 同级的 navigation/<assetId>/ 目录，保留同名 YAML、PGM。navigation/selected.json 指定 assetId、name（文件名前缀）、siteId、yamlSha256、pgmSha256 和 gridSha256。gridSha256 的输入依次为小端格式的宽、高（uint32）、分辨率（float32）、原点 x、y、yaw（float64）和 ROS 顺序的 int8 占据数据。当前版本一次提供一张预置地图。
+运维先将已确认可用的地图暂存在 ROSORIN_MAPPING_DIR 同级的 navigation/<assetId>/ 目录，保留同名 YAML、PGM。navigation/selected.json 指定 assetId、name（文件名前缀）、yamlSha256、pgmSha256 和 gridSha256。gridSha256 的输入依次为小端格式的宽、高（uint32）、分辨率（float32）、原点 x、y、yaw（float64）和 ROS 顺序的 int8 占据数据。当前版本一次提供一张预置地图。
 
 现场在「建图管理 → 现场建图」点击「加载地图并启动导航」。MAP_LOAD 校验两份文件，确认底盘驱动可由厂商入口完整启动后，将地图绝对路径传给 navigation.launch.py。页面显示「导航地图已核验」需要 map_server 进入 active 且实际 /map 与预期栅格摘要相同。定位另看 AMCL 估计及 TF，导航执行节点另看生命周期。NAV_STOP 以当前操作员和 sessionId 核对启动归属后结束会话。
 
